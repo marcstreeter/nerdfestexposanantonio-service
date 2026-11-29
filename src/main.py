@@ -17,7 +17,7 @@ logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 
-VOLUNTEER_EMAIL_ADDRESS = "mstreeter@gmail.com"
+VOLUNTEER_EMAIL_ADDRESS = "marc.alan.streeter@gmail.com"
 REFERRAL_LABELS = {
     "dragon": "Dragon's Lair Alamo Ranch",
     "facebookInterest": "Interest-Based Facebook Group",

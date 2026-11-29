@@ -31,7 +31,7 @@ The following environment is expected:
 
 1. Apply the [volunteer notification migration](sql/volunteer_notifications.sql)
    and use the server-side Supabase service role key for the Lambda.
-2. Verify `mstreeter@gmail.com` in Amazon SES in the Lambda's AWS region.
+2. Verify `marc.alan.streeter@gmail.com` in Amazon SES in the Lambda's AWS region.
    This address is both the sender and the recipient.
 3. Grant the Lambda execution role `ses:SendEmail` scoped to that sender
    identity and recipient. Set the Lambda timeout to 20 seconds to allow

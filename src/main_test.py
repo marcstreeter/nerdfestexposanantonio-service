@@ -88,8 +88,8 @@ class VolunteerNotificationTests(unittest.TestCase):
         self.assertEqual(self.rows[self.submission_id]["volunteer_notification"], "sent")
         self.email.send_email.assert_called_once()
         email = self.email.send_email.call_args.kwargs
-        self.assertEqual(email["FromEmailAddress"], "mstreeter@gmail.com")
-        self.assertEqual(email["Destination"], {"ToAddresses": ["mstreeter@gmail.com"]})
+        self.assertEqual(email["FromEmailAddress"], "marc.alan.streeter@gmail.com")
+        self.assertEqual(email["Destination"], {"ToAddresses": ["marc.alan.streeter@gmail.com"]})
         body = email["Content"]["Simple"]["Body"]
         self.assertIn("Jo Example", body["Text"]["Data"])
         self.assertIn("Photography", body["Html"]["Data"])
