@@ -27,7 +27,24 @@ The following environment is expected:
     - SUPABASE_KEY // ex: eySuperL0ngKeY4U.Ev2nL0Ng3rSTuFF.Ok_that1z@ll
     - SUPABASE_URL // ex: https://yxeboogwqtadffzmiozm.supabase.co
 
-## testing
+## Volunteer signup email setup
+
+1. Apply the [volunteer notification migration](sql/volunteer_notifications.sql)
+   and use the server-side Supabase service role key for the Lambda.
+2. Verify a sender address or domain in Amazon SES in the Lambda's AWS region.
+   If the SES account is in the sandbox, verify `mstreeter@gmail.com` as well.
+3. Grant the Lambda execution role `ses:SendEmail` scoped to the verified
+   sender identity and the recipient `mstreeter@gmail.com`. Set the GitHub
+   Actions repository variable `VOLUNTEER_EMAIL_FROM` to the verified sender.
+4. Deploy the Lambda before the site. The site defaults to the existing API
+   Gateway endpoint. Set `PUBLIC_RSVP_ENDPOINT` at site build time to use
+   a different endpoint.
+
+The notification includes a formatted summary, the signup reference, and
+links to the CloudWatch log stream and log group. The links require AWS
+console access to the Lambda logs.
+
+## Testing
 
 Call the lambda service with commandline locally:
 
