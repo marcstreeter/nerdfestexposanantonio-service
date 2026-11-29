@@ -17,7 +17,7 @@ logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 
-VOLUNTEER_RECIPIENT = "mstreeter@gmail.com"
+VOLUNTEER_EMAIL_ADDRESS = "mstreeter@gmail.com"
 REFERRAL_LABELS = {
     "dragon": "Dragon's Lair Alamo Ranch",
     "facebookInterest": "Interest-Based Facebook Group",
@@ -163,9 +163,6 @@ def register_volunteer(entry: dict, submission_id: str, context) -> bool:
     request_id = getattr(context, "aws_request_id", "local")
     logger.info("Volunteer signup saved submission_id=%s request_id=%s", submission_id, request_id)
 
-    sender = os.getenv("VOLUNTEER_EMAIL_FROM")
-    if not sender:
-        raise ValueError("VOLUNTEER_EMAIL_FROM is required")
     client = volunteer_email_client()
     claimed = (
         table.update({"volunteer_notification": "sending"})
@@ -184,8 +181,8 @@ def register_volunteer(entry: dict, submission_id: str, context) -> bool:
     text, html = volunteer_email_body(claimed[0], submission_id, context)
     try:
         message = client.send_email(
-            FromEmailAddress=sender,
-            Destination={"ToAddresses": [VOLUNTEER_RECIPIENT]},
+            FromEmailAddress=VOLUNTEER_EMAIL_ADDRESS,
+            Destination={"ToAddresses": [VOLUNTEER_EMAIL_ADDRESS]},
             Content={"Simple": {
                 "Subject": {"Data": "New Nerd Fest + Expo volunteer signup", "Charset": "UTF-8"},
                 "Body": {

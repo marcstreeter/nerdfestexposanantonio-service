@@ -33,10 +33,7 @@ class VolunteerNotificationTests(unittest.TestCase):
         for dependency in (
             patch.object(main, "supabase_client", return_value=client),
             patch.object(main, "volunteer_email_client", return_value=self.email),
-            patch.dict(main.os.environ, {
-                "VOLUNTEER_EMAIL_FROM": "signup@example.test",
-                "AWS_REGION": "us-west-2",
-            }),
+            patch.dict(main.os.environ, {"AWS_REGION": "us-west-2"}),
         ):
             dependency.start()
             self.addCleanup(dependency.stop)
@@ -91,6 +88,7 @@ class VolunteerNotificationTests(unittest.TestCase):
         self.assertEqual(self.rows[self.submission_id]["volunteer_notification"], "sent")
         self.email.send_email.assert_called_once()
         email = self.email.send_email.call_args.kwargs
+        self.assertEqual(email["FromEmailAddress"], "mstreeter@gmail.com")
         self.assertEqual(email["Destination"], {"ToAddresses": ["mstreeter@gmail.com"]})
         body = email["Content"]["Simple"]["Body"]
         self.assertIn("Jo Example", body["Text"]["Data"])
