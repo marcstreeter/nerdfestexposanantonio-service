@@ -12,7 +12,6 @@ from src import main
 
 class VolunteerNotificationTests(unittest.TestCase):
     submission_id = "784e24a7-7977-45a4-aebe-8240704563d5"
-    browser_uuid = "e297ef37-8840-4b9e-9bbb-9be105feca2e"
 
     def setUp(self):
         self.rows = {}
@@ -42,15 +41,6 @@ class VolunteerNotificationTests(unittest.TestCase):
     def respond(self, request):
         self.requests.append(request)
         self.assertEqual(request.url.path, "/rsvp")
-        if "whoami->>uuid" in request.url.params:
-            self.assertEqual(request.method, "GET")
-            self.assertEqual(request.url.params["select"], "id")
-            self.assertEqual(request.url.params["volunteer_notification"], "eq.sent")
-            return httpx.Response(200, json=[
-                {"id": 1} for row in self.rows.values()
-                if row["volunteer_notification"] == "sent"
-                and request.url.params["whoami->>uuid"] == f'eq.{row["whoami"]["uuid"]}'
-            ])
         if request.method == "POST":
             entry = json.loads(request.content)
             if "volunteer_submission_id" not in entry:
@@ -82,7 +72,6 @@ class VolunteerNotificationTests(unittest.TestCase):
             },
             "rsvp_interests": ["volunteer-setup", "volunteer-other"],
             "rsvp_network": {"source": "other", "comment": "Work"},
-            "rsvp_whoami": {"uuid": self.browser_uuid},
             "volunteer_submission_id": self.submission_id,
             **changes,
         }
@@ -91,20 +80,6 @@ class VolunteerNotificationTests(unittest.TestCase):
             self.context,
         )
         return response["statusCode"], json.loads(response["body"])
-
-    def lookup(self, browser_uuid):
-        request = {"action": "volunteer-signup-status", "browser_uuid": browser_uuid}
-        response = main.lambda_handler({"body": json.dumps(request)}, self.context)
-        return response["statusCode"], json.loads(response["body"])
-
-    def test_status_reports_only_whether_this_browser_has_a_confirmed_signup(self):
-        self.assertEqual(self.lookup(self.browser_uuid), (200, {"registered": False}))
-        self.assertEqual(self.submit()[0], 200)
-        self.assertEqual(self.lookup(self.browser_uuid), (200, {"registered": True}))
-        another_browser = "379413cd-933e-45c6-85fc-6bf7f56ec04f"
-        self.assertEqual(self.lookup(another_browser), (200, {"registered": False}))
-        self.assertEqual(self.lookup("invalid"), (400, {"error": "invalid_browser_uuid"}))
-        self.email.send_email.assert_called_once()
 
     def test_rejects_volunteer_submissions_without_contact_information(self):
         self.assertEqual(

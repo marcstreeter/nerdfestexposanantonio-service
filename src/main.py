@@ -32,9 +32,6 @@ def lambda_handler(event, context):
     except (ValueError, TypeError, AttributeError):
         return {"statusCode": 400, "body": json.dumps({"error": "Invalid request"})}
 
-    if payload.get("action") == "volunteer-signup-status":
-        return volunteer_signup_status(payload.get("browser_uuid"))
-
     try:
         entry = parse_entry(event, payload)
     except Exception:
@@ -152,29 +149,6 @@ def supabase_client() -> Client:
 def rsvp(entry: dict) -> dict:
     response = supabase_client().table('rsvp').insert(entry).execute()
     return {'data': response.data}
-
-
-def volunteer_signup_status(browser_uuid: object) -> dict:
-    try:
-        visitor = uuid.UUID(browser_uuid) if isinstance(browser_uuid, str) else None
-    except ValueError:
-        visitor = None
-    if visitor is None or visitor.version != 4:
-        return {"statusCode": 400, "body": json.dumps({"error": "invalid_browser_uuid"})}
-
-    try:
-        rows = (
-            supabase_client().table("rsvp")
-            .select("id")
-            .eq("whoami->>uuid", str(visitor))
-            .eq("volunteer_notification", "sent")
-            .limit(1)
-            .execute()
-        ).data
-    except Exception as error:
-        logger.error("Volunteer signup status failed error=%s", type(error).__name__)
-        return {"statusCode": 503, "body": json.dumps({"error": "unavailable"})}
-    return {"statusCode": 200, "body": json.dumps({"registered": bool(rows)})}
 
 
 def register_volunteer(entry: dict, submission_id: str, context) -> bool:
