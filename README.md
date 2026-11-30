@@ -45,13 +45,6 @@ The notification includes a formatted summary, the signup reference, and
 links to the CloudWatch log stream and log group. The links require AWS
 console access to the Lambda logs.
 
-For optional phone alerts, set the recipient address in Systems Manager
-Parameter Store as the secure string `/nerdfest/volunteer/text-email`.
-Grant the Lambda execution role access to that parameter, the recipient's
-SES identity, and sends from the existing sender to that recipient. SES
-must report the address as verified. A gateway failure is logged and
-the primary email and signup stay successful.
-
 ## Testing
 
 Call the lambda service with commandline locally:
