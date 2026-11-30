@@ -26,6 +26,7 @@ class VolunteerNotificationTests(unittest.TestCase):
         self.addCleanup(client.session.close)
         self.email = Mock()
         self.email.send_email.return_value = {"MessageId": "ses-message"}
+        self.email.get_email_identity.return_value = {"VerifiedForSendingStatus": False}
         self.context = SimpleNamespace(
             aws_request_id="lambda-request",
             log_group_name="/aws/lambda/nerdfest-rsvp",
@@ -34,6 +35,7 @@ class VolunteerNotificationTests(unittest.TestCase):
         for dependency in (
             patch.object(main, "supabase_client", return_value=client),
             patch.object(main, "volunteer_email_client", return_value=self.email),
+            patch.object(main, "volunteer_text_address", return_value="text-gateway@example.test"),
             patch.dict(main.os.environ, {"AWS_REGION": "us-west-2"}),
         ):
             dependency.start()
@@ -115,12 +117,36 @@ class VolunteerNotificationTests(unittest.TestCase):
         email = self.email.send_email.call_args.kwargs
         self.assertEqual(email["FromEmailAddress"], "marc.alan.streeter@gmail.com")
         self.assertEqual(email["Destination"], {"ToAddresses": ["marc.alan.streeter@gmail.com"]})
+        self.assertEqual(email["Content"]["Simple"]["Subject"]["Data"], "New NFE26 Signup")
         body = email["Content"]["Simple"]["Body"]
         self.assertIn("Jo Example", body["Text"]["Data"])
         self.assertIn("Photography", body["Html"]["Data"])
         self.assertIn("I can bring &lt;b&gt;supplies&lt;/b&gt;.", body["Html"]["Data"])
         self.assertIn("/log-events/2026$252F11$252F29$252F", body["Html"]["Data"])
         self.assertIn("All RSVP Lambda logs", body["Html"]["Data"])
+
+    def test_sends_a_separate_short_alert_to_the_verified_text_gateway(self):
+        self.email.get_email_identity.return_value = {"VerifiedForSendingStatus": True}
+        self.assertEqual(self.submit()[0], 200)
+        self.email.get_email_identity.assert_called_once_with(EmailIdentity="text-gateway@example.test")
+        primary, alert = [call.kwargs for call in self.email.send_email.call_args_list]
+        self.assertEqual(primary["Destination"], {"ToAddresses": ["marc.alan.streeter@gmail.com"]})
+        self.assertEqual(alert["Destination"], {"ToAddresses": ["text-gateway@example.test"]})
+        self.assertEqual(set(alert["Content"]["Simple"]["Body"]), {"Text"})
+        self.assertNotIn("jo@example.test", alert["Content"]["Simple"]["Body"]["Text"]["Data"])
+
+    def test_gateway_failure_does_not_undo_the_signup_or_repeat_the_primary_email(self):
+        self.email.get_email_identity.return_value = {"VerifiedForSendingStatus": True}
+        rejected = ClientError(
+            {"Error": {"Code": "MessageRejected"}, "ResponseMetadata": {"HTTPStatusCode": 400}},
+            "SendEmail",
+        )
+        self.email.exceptions.TooManyRequestsException = type("TooManyRequestsException", (Exception,), {})
+        self.email.send_email.side_effect = [{"MessageId": "ses-message"}, rejected]
+        self.assertEqual(self.submit()[0], 200)
+        self.assertEqual(self.rows[self.submission_id]["volunteer_notification"], "sent")
+        self.assertEqual(self.submit()[0], 200)
+        self.assertEqual(self.email.send_email.call_count, 2)
 
     def test_retries_a_rejected_email_without_inserting_another_row(self):
         self.email.send_email.side_effect = ClientError(

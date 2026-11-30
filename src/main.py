@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import time
 import uuid
 from functools import lru_cache
 from html import escape
@@ -18,6 +19,8 @@ logger.setLevel(logging.INFO)
 
 
 VOLUNTEER_EMAIL_ADDRESS = "marc.alan.streeter@gmail.com"
+VOLUNTEER_TEXT_PARAMETER = "/nerdfest/volunteer/text-email"
+VOLUNTEER_EMAIL_SUBJECT = "New NFE26 Signup"
 REFERRAL_LABELS = {
     "dragon": "Dragon's Lair Alamo Ranch",
     "facebookInterest": "Interest-Based Facebook Group",
@@ -210,7 +213,7 @@ def register_volunteer(entry: dict, submission_id: str, context) -> bool:
             FromEmailAddress=VOLUNTEER_EMAIL_ADDRESS,
             Destination={"ToAddresses": [VOLUNTEER_EMAIL_ADDRESS]},
             Content={"Simple": {
-                "Subject": {"Data": "New Nerd Fest + Expo volunteer signup", "Charset": "UTF-8"},
+                "Subject": {"Data": VOLUNTEER_EMAIL_SUBJECT, "Charset": "UTF-8"},
                 "Body": {
                     "Text": {"Data": text, "Charset": "UTF-8"},
                     "Html": {"Data": html, "Charset": "UTF-8"},
@@ -235,7 +238,58 @@ def register_volunteer(entry: dict, submission_id: str, context) -> bool:
     table.update({"volunteer_notification": "sent"}).eq(
         "volunteer_submission_id", submission_id
     ).execute()
+    send_volunteer_text_alert(client, submission_id)
     return True
+
+
+def send_volunteer_text_alert(client, submission_id: str) -> None:
+    from botocore.exceptions import ClientError
+
+    try:
+        address = volunteer_text_address()
+        if not address:
+            return
+        identity = client.get_email_identity(EmailIdentity=address)
+        if not identity.get("VerifiedForSendingStatus"):
+            return
+
+        email = {
+            "FromEmailAddress": VOLUNTEER_EMAIL_ADDRESS,
+            "Destination": {"ToAddresses": [address]},
+            "Content": {"Simple": {
+                "Subject": {"Data": VOLUNTEER_EMAIL_SUBJECT},
+                "Body": {"Text": {"Data": "New volunteer signup. Check your organizer email for details."}},
+            }},
+        }
+        try:
+            result = client.send_email(**email)
+        except client.exceptions.TooManyRequestsException:
+            # The SES sandbox allows one send per second.
+            time.sleep(1)
+            result = client.send_email(**email)
+    except Exception as error:
+        code = error.response["Error"]["Code"] if isinstance(error, ClientError) else type(error).__name__
+        logger.warning("Volunteer text alert failed submission_id=%s error=%s", submission_id, code)
+        return
+
+    logger.info("Volunteer text alert accepted submission_id=%s message_id=%s",
+                submission_id, result.get("MessageId"))
+
+
+@lru_cache(maxsize=1)
+def volunteer_text_address() -> str | None:
+    import boto3
+    from botocore.config import Config
+
+    client = boto3.client(
+        "ssm",
+        config=Config(connect_timeout=1, read_timeout=2, retries={"total_max_attempts": 1}),
+    )
+    try:
+        response = client.get_parameter(Name=VOLUNTEER_TEXT_PARAMETER, WithDecryption=True)
+    except client.exceptions.ParameterNotFound:
+        return None
+    return response["Parameter"]["Value"]
 
 
 @lru_cache(maxsize=1)
