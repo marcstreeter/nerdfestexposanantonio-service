@@ -54,6 +54,10 @@ def lambda_handler(event, context):
         }
 
     contact = entry["contact"]
+    email = contact.get("email") if isinstance(contact, dict) else None
+    if email is not None and not valid_signup_email(email):
+        return {"statusCode": 400, "body": json.dumps({"error": "invalid_email"})}
+
     phone = contact.get("phone") if isinstance(contact, dict) else None
     if phone is not None and not valid_signup_phone(phone):
         return {"statusCode": 400, "body": json.dumps({"error": "invalid_phone"})}
@@ -98,6 +102,17 @@ def lambda_handler(event, context):
             'statusCode': 500,
             'body': json.dumps(str(e))
         }
+
+
+def valid_signup_email(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    email = value.strip()
+    if not email:
+        return True
+    local_part = r"[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+"
+    domain_label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+    return re.fullmatch(rf"{local_part}@{domain_label}(?:\.{domain_label})+", email) is not None
 
 
 def valid_signup_phone(value: object) -> bool:

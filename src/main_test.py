@@ -99,6 +99,7 @@ class VolunteerNotificationTests(unittest.TestCase):
     def test_accepts_a_volunteer_signup_with_email_or_phone_alone(self):
         contacts = (
             {"email": "jo@example.test"},
+            {"email": "jo+volunteer@events.example.test"},
             {"phone": "2105550123"},
             {"phone": "+1 (210) 555-0123"},
             {"phone": "+44 20 7946 0958"},
@@ -117,6 +118,20 @@ class VolunteerNotificationTests(unittest.TestCase):
                 self.assertEqual(
                     self.submit(rsvp_contact={"signup_type": "volunteer", "phone": phone}),
                     (400, {"error": "invalid_phone"}),
+                )
+        self.assertEqual(self.requests, [])
+        self.email.send_email.assert_not_called()
+
+    def test_rejects_invalid_email_even_if_a_phone_is_provided(self):
+        for email in ("jo", "jo@localhost", "jo@example..test", "jo@-mail.example.test"):
+            with self.subTest(email=email):
+                self.assertEqual(
+                    self.submit(rsvp_contact={
+                        "signup_type": "volunteer",
+                        "email": email,
+                        "phone": "2105550123",
+                    }),
+                    (400, {"error": "invalid_email"}),
                 )
         self.assertEqual(self.requests, [])
         self.email.send_email.assert_not_called()
