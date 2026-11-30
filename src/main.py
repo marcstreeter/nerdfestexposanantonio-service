@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import re
 import uuid
 from functools import lru_cache
 from html import escape
@@ -53,6 +54,10 @@ def lambda_handler(event, context):
         }
 
     contact = entry["contact"]
+    phone = contact.get("phone") if isinstance(contact, dict) else None
+    if phone is not None and not valid_signup_phone(phone):
+        return {"statusCode": 400, "body": json.dumps({"error": "invalid_phone"})}
+
     interests = entry["interests"]
     volunteer_form = isinstance(contact, dict) and contact.get("signup_type") == "volunteer"
     volunteer_role = isinstance(interests, list) and any(
@@ -93,6 +98,15 @@ def lambda_handler(event, context):
             'statusCode': 500,
             'body': json.dumps(str(e))
         }
+
+
+def valid_signup_phone(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    if not value.strip():
+        return True
+    phone = re.sub(r"[\s().-]", "", value)
+    return re.fullmatch(r"(?:\+?1)?[0-9]{10}|\+[2-9][0-9]{7,14}", phone) is not None
 
 
 def request_payload(event: dict) -> dict:

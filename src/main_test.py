@@ -97,13 +97,29 @@ class VolunteerNotificationTests(unittest.TestCase):
         self.email.send_email.assert_not_called()
 
     def test_accepts_a_volunteer_signup_with_email_or_phone_alone(self):
-        for contact in ({"email": "jo@example.test"}, {"phone": "2105550123"}):
+        contacts = (
+            {"email": "jo@example.test"},
+            {"phone": "2105550123"},
+            {"phone": "+1 (210) 555-0123"},
+            {"phone": "+44 20 7946 0958"},
+        )
+        for contact in contacts:
             with self.subTest(contact=contact):
                 self.assertEqual(self.submit(
                     rsvp_contact={"signup_type": "volunteer", **contact},
                     volunteer_submission_id=None,
                 )[0], 200)
-        self.assertEqual(len(self.rows), 2)
+        self.assertEqual(len(self.rows), len(contacts))
+
+    def test_rejects_invalid_phones_before_saving_or_sending(self):
+        for phone in ("1", "+1 210 555", "210-ABC-0123", 2105550123):
+            with self.subTest(phone=phone):
+                self.assertEqual(
+                    self.submit(rsvp_contact={"signup_type": "volunteer", "phone": phone}),
+                    (400, {"error": "invalid_phone"}),
+                )
+        self.assertEqual(self.requests, [])
+        self.email.send_email.assert_not_called()
 
     def test_saves_and_sends_a_formatted_email_with_cloudwatch_links_once(self):
         self.assertEqual(self.submit(), (200, {"registered": True}))
