@@ -59,8 +59,11 @@ def lambda_handler(event, context):
         return {"statusCode": 400, "body": json.dumps({"error": "invalid_email"})}
 
     phone = contact.get("phone") if isinstance(contact, dict) else None
-    if phone is not None and not valid_signup_phone(phone):
-        return {"statusCode": 400, "body": json.dumps({"error": "invalid_phone"})}
+    if phone is not None:
+        normalized_phone = normalize_signup_phone(phone)
+        if normalized_phone is None:
+            return {"statusCode": 400, "body": json.dumps({"error": "invalid_phone"})}
+        contact = entry["contact"] = {**contact, "phone": normalized_phone}
 
     interests = entry["interests"]
     volunteer_form = isinstance(contact, dict) and contact.get("signup_type") == "volunteer"
@@ -115,13 +118,17 @@ def valid_signup_email(value: object) -> bool:
     return re.fullmatch(rf"{local_part}@{domain_label}(?:\.{domain_label})+", email) is not None
 
 
-def valid_signup_phone(value: object) -> bool:
+def normalize_signup_phone(value: object) -> str | None:
     if not isinstance(value, str):
-        return False
+        return None
     if not value.strip():
-        return True
+        return ""
     phone = re.sub(r"[\s().-]", "", value)
-    return re.fullmatch(r"(?:\+?1)?[0-9]{10}|\+[2-9][0-9]{7,14}", phone) is not None
+    if re.fullmatch(r"[0-9]{10}", phone):
+        return "+1" + phone
+    if re.fullmatch(r"1[0-9]{10}", phone):
+        return "+" + phone
+    return phone if re.fullmatch(r"\+(?:1[0-9]{10}|[2-9][0-9]{7,14})", phone) else None
 
 
 def request_payload(event: dict) -> dict:

@@ -122,6 +122,24 @@ class VolunteerNotificationTests(unittest.TestCase):
         self.assertEqual(self.requests, [])
         self.email.send_email.assert_not_called()
 
+    def test_normalizes_phone_before_saving_or_emailing_the_signup(self):
+        numbers = (
+            ("(210) 555-0123", "+12105550123"),
+            ("1.210.555.0123", "+12105550123"),
+            ("+1 (210) 555-0123", "+12105550123"),
+            ("+44 20 7946 0958", "+442079460958"),
+        )
+        for supplied, normalized in numbers:
+            with self.subTest(supplied=supplied):
+                self.assertEqual(self.submit(
+                    rsvp_contact={"signup_type": "volunteer", "phone": supplied},
+                    volunteer_submission_id=None,
+                )[0], 200)
+                entry = list(self.rows.values())[-1]
+                self.assertEqual(entry["contact"]["phone"], normalized)
+                message = self.email.send_email.call_args.kwargs["Content"]["Simple"]["Body"]["Text"]["Data"]
+                self.assertIn(f"Phone: {normalized}", message)
+
     def test_rejects_invalid_email_even_if_a_phone_is_provided(self):
         for email in ("jo", "jo@localhost", "jo@example..test", "jo@-mail.example.test"):
             with self.subTest(email=email):
