@@ -81,6 +81,13 @@ class VolunteerNotificationTests(unittest.TestCase):
         )
         return response["statusCode"], json.loads(response["body"])
 
+    def test_returns_progress_messages_without_a_signup_or_database_request(self):
+        response = main.lambda_handler({"body": '{"action":"signup-progress-messages"}'}, None)
+        self.assertEqual(response["statusCode"], 200)
+        self.assertEqual(json.loads(response["body"]), {"messages": list(main.SIGNUP_PROGRESS_MESSAGES)})
+        self.assertEqual(self.requests, [])
+        self.email.send_email.assert_not_called()
+
     def test_rejects_volunteer_submissions_without_contact_information(self):
         self.assertEqual(
             self.submit(rsvp_contact={"signup_type": "volunteer", "email": "", "phone": "  "}),

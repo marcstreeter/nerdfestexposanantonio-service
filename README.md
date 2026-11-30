@@ -45,6 +45,9 @@ The notification includes a formatted summary, the signup reference, and
 links to the CloudWatch log stream and log group. The links require AWS
 console access to the Lambda logs.
 
+The signup dialog reads its rotating messages from `SIGNUP_PROGRESS_MESSAGES`
+in `src/main.py`. Update the list and deploy the Lambda to change the phrases.
+
 ## Testing
 
 Call the lambda service with commandline locally:

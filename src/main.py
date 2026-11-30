@@ -18,6 +18,14 @@ logger.setLevel(logging.INFO)
 
 
 VOLUNTEER_EMAIL_ADDRESS = "marc.alan.streeter@gmail.com"
+SIGNUP_PROGRESS_MESSAGES = (
+    "Revving up to 88 mph…",
+    "Charging up 1.21 gigawatts…",
+    "Dialing the 2400-baud modem…",
+    "Transferring to a 3½-inch floppy…",
+    "Practicing wax on, wax off…",
+    "Taking out the trash…",
+)
 REFERRAL_LABELS = {
     "dragon": "Dragon's Lair Alamo Ranch",
     "facebookInterest": "Interest-Based Facebook Group",
@@ -31,6 +39,9 @@ def lambda_handler(event, context):
         payload = request_payload(event)
     except (ValueError, TypeError, AttributeError):
         return {"statusCode": 400, "body": json.dumps({"error": "Invalid request"})}
+
+    if payload.get("action") == "signup-progress-messages":
+        return {"statusCode": 200, "body": json.dumps({"messages": SIGNUP_PROGRESS_MESSAGES})}
 
     try:
         entry = parse_entry(event, payload)
