@@ -29,7 +29,8 @@ The following environment is expected:
 
 ## Volunteer signup email setup
 
-1. Apply the [volunteer notification migration](sql/volunteer_notifications.sql)
+1. For a new Supabase project, apply the [RSVP schema](sql/rsvp.sql) first.
+   Then apply the [volunteer notification migration](sql/volunteer_notifications.sql)
    and use the server-side Supabase service role key for the Lambda.
 2. Verify `marc.alan.streeter@gmail.com` in Amazon SES in the Lambda's AWS region.
    This address is both the sender and the recipient.
