@@ -94,3 +94,19 @@ The database is currently being set up like so:
 #   )
 # }
 ```
+
+## Volunteer notifications
+
+Apply [volunteer_notifications.sql](sql/volunteer_notifications.sql) in Supabase
+before deploying the Lambda. Volunteer submissions are stored in `public.rsvp`
+alongside other signups. Filter on `volunteer_submission_id IS NOT NULL` to see
+volunteer signups processed by this integration.
+
+A row starts as `pending`. The Lambda claims it as `sending` and marks it
+`sent` when Amazon SES accepts the email. A definitive SES rejection returns
+the row to `pending` so the original request can be retried with the same
+`volunteer_submission_id`. For a row left in `sending`, search CloudWatch for
+that ID and check whether SES accepted the message. Set the status to `sent`
+if accepted, or reset it to `pending` and retry with the same ID if confirmed
+unsent. The logs record the submission ID, Lambda request ID, and SES message
+ID on acceptance.
