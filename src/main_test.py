@@ -106,6 +106,23 @@ class VolunteerNotificationTests(unittest.TestCase):
         self.assertEqual(self.lookup("invalid"), (400, {"error": "invalid_browser_uuid"}))
         self.email.send_email.assert_called_once()
 
+    def test_rejects_volunteer_submissions_without_contact_information(self):
+        self.assertEqual(
+            self.submit(rsvp_contact={"signup_type": "volunteer", "email": "", "phone": "  "}),
+            (400, {"error": "contact_required"}),
+        )
+        self.assertEqual(self.requests, [])
+        self.email.send_email.assert_not_called()
+
+    def test_accepts_a_volunteer_signup_with_email_or_phone_alone(self):
+        for contact in ({"email": "jo@example.test"}, {"phone": "2105550123"}):
+            with self.subTest(contact=contact):
+                self.assertEqual(self.submit(
+                    rsvp_contact={"signup_type": "volunteer", **contact},
+                    volunteer_submission_id=None,
+                )[0], 200)
+        self.assertEqual(len(self.rows), 2)
+
     def test_saves_and_sends_a_formatted_email_with_cloudwatch_links_once(self):
         self.assertEqual(self.submit(), (200, {"registered": True}))
         self.assertEqual(self.submit(), (200, {"registered": True}))

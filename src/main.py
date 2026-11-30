@@ -51,6 +51,12 @@ def lambda_handler(event, context):
         isinstance(interest, str) and interest.startswith("volunteer-") for interest in interests
     )
     if volunteer_form or volunteer_role:
+        if not isinstance(payload.get("rsvp_contact"), dict) or not any(
+            isinstance(value, str) and value.strip()
+            for value in (contact.get("email"), contact.get("phone"))
+        ):
+            return {"statusCode": 400, "body": json.dumps({"error": "contact_required"})}
+
         submission_id = payload.get("volunteer_submission_id")
         if submission_id is not None:
             try:
