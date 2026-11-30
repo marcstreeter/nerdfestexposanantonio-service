@@ -18,6 +18,14 @@ logger.setLevel(logging.INFO)
 
 
 VOLUNTEER_EMAIL_ADDRESS = "marc.alan.streeter@gmail.com"
+SIGNUP_PROGRESS_MESSAGES = (
+    "Revving up to 88 mph…",
+    "Charging up 1.21 gigawatts…",
+    "Dialing the 2400-baud modem…",
+    "Transferring to a 3½-inch floppy…",
+    "Practicing wax on, wax off…",
+    "Taking out the trash…",
+)
 REFERRAL_LABELS = {
     "dragon": "Dragon's Lair Alamo Ranch",
     "facebookInterest": "Interest-Based Facebook Group",
@@ -31,6 +39,9 @@ def lambda_handler(event, context):
         payload = request_payload(event)
     except (ValueError, TypeError, AttributeError):
         return {"statusCode": 400, "body": json.dumps({"error": "Invalid request"})}
+
+    if payload.get("action") == "signup-progress-messages":
+        return {"statusCode": 200, "body": json.dumps({"messages": SIGNUP_PROGRESS_MESSAGES})}
 
     try:
         entry = parse_entry(event, payload)
@@ -48,6 +59,12 @@ def lambda_handler(event, context):
         isinstance(interest, str) and interest.startswith("volunteer-") for interest in interests
     )
     if volunteer_form or volunteer_role:
+        if not isinstance(payload.get("rsvp_contact"), dict) or not any(
+            isinstance(value, str) and value.strip()
+            for value in (contact.get("email"), contact.get("phone"))
+        ):
+            return {"statusCode": 400, "body": json.dumps({"error": "contact_required"})}
+
         submission_id = payload.get("volunteer_submission_id")
         if submission_id is not None:
             try:
@@ -184,7 +201,7 @@ def register_volunteer(entry: dict, submission_id: str, context) -> bool:
             FromEmailAddress=VOLUNTEER_EMAIL_ADDRESS,
             Destination={"ToAddresses": [VOLUNTEER_EMAIL_ADDRESS]},
             Content={"Simple": {
-                "Subject": {"Data": "New Nerd Fest + Expo volunteer signup", "Charset": "UTF-8"},
+                "Subject": {"Data": "New NFE26 Signup", "Charset": "UTF-8"},
                 "Body": {
                     "Text": {"Data": text, "Charset": "UTF-8"},
                     "Html": {"Data": html, "Charset": "UTF-8"},

@@ -81,6 +81,30 @@ class VolunteerNotificationTests(unittest.TestCase):
         )
         return response["statusCode"], json.loads(response["body"])
 
+    def test_returns_progress_messages_without_a_signup_or_database_request(self):
+        response = main.lambda_handler({"body": '{"action":"signup-progress-messages"}'}, None)
+        self.assertEqual(response["statusCode"], 200)
+        self.assertEqual(json.loads(response["body"]), {"messages": list(main.SIGNUP_PROGRESS_MESSAGES)})
+        self.assertEqual(self.requests, [])
+        self.email.send_email.assert_not_called()
+
+    def test_rejects_volunteer_submissions_without_contact_information(self):
+        self.assertEqual(
+            self.submit(rsvp_contact={"signup_type": "volunteer", "email": "", "phone": "  "}),
+            (400, {"error": "contact_required"}),
+        )
+        self.assertEqual(self.requests, [])
+        self.email.send_email.assert_not_called()
+
+    def test_accepts_a_volunteer_signup_with_email_or_phone_alone(self):
+        for contact in ({"email": "jo@example.test"}, {"phone": "2105550123"}):
+            with self.subTest(contact=contact):
+                self.assertEqual(self.submit(
+                    rsvp_contact={"signup_type": "volunteer", **contact},
+                    volunteer_submission_id=None,
+                )[0], 200)
+        self.assertEqual(len(self.rows), 2)
+
     def test_saves_and_sends_a_formatted_email_with_cloudwatch_links_once(self):
         self.assertEqual(self.submit(), (200, {"registered": True}))
         self.assertEqual(self.submit(), (200, {"registered": True}))
@@ -90,6 +114,7 @@ class VolunteerNotificationTests(unittest.TestCase):
         email = self.email.send_email.call_args.kwargs
         self.assertEqual(email["FromEmailAddress"], "marc.alan.streeter@gmail.com")
         self.assertEqual(email["Destination"], {"ToAddresses": ["marc.alan.streeter@gmail.com"]})
+        self.assertEqual(email["Content"]["Simple"]["Subject"]["Data"], "New NFE26 Signup")
         body = email["Content"]["Simple"]["Body"]
         self.assertIn("Jo Example", body["Text"]["Data"])
         self.assertIn("Photography", body["Html"]["Data"])
