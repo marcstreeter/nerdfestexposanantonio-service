@@ -20,15 +20,7 @@ create table if not exists public.rsvp (
     total smallint not null check (total between 1 and 5),
     interests jsonb,
     network jsonb,
-    whoami jsonb not null check (
-        jsonb_typeof(whoami) = 'object' and
-        coalesce(
-            nullif(whoami->>'ip', ''),
-            nullif(whoami->>'uuid', ''),
-            nullif(whoami->>'unique', ''),
-            nullif(whoami->>'cookie', '')
-        ) is not null
-    )
+    whoami jsonb not null check (jsonb_typeof(whoami) = 'object')
 );
 
 alter table public.rsvp enable row level security;

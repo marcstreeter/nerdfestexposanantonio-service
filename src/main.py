@@ -145,24 +145,18 @@ def request_payload(event: dict) -> dict:
 
 
 def parse_entry(event: dict, payload: dict | None = None) -> dict:
-    default_uuid = uuid.uuid4()
     evt = request_payload(event) if payload is None else payload
-
-    if event.get("requestContext"):
-        context = event["requestContext"]
-        client_ip = context.get("http", {}).get("sourceIp")
-        client_uuid = str(context.get("timeEpoch", default_uuid))
-    else:
-        client_ip = "unknown"
-        client_uuid = default_uuid
-    
-    if event.get("headers"):
-        forwarded_ip = event.get("headers", {}).get("x-forwarded-for", "").split(",")[0]
-    else:
-        forwarded_ip = "unknown"
-    
     if "rsvp_name" not in evt:
         raise Exception('object missing required keys')
+
+    context = event.get("requestContext") or {}
+    client_uuid = str(context.get("timeEpoch") or uuid.uuid4())
+    whoami = evt.get("rsvp_whoami")
+    raw_browser_uuid = whoami.get("uuid") if isinstance(whoami, dict) else None
+    try:
+        browser_uuid = uuid.UUID(raw_browser_uuid) if isinstance(raw_browser_uuid, str) else None
+    except ValueError:
+        browser_uuid = None
 
     return {
         'name': evt.get('rsvp_name', 'test name'),
@@ -171,11 +165,9 @@ def parse_entry(event: dict, payload: dict | None = None) -> dict:
         'total': evt.get('rsvp_total', 1),
         'interests': evt.get('rsvp_interests', ['1', '4']),
         'network': evt.get('rsvp_network', {'source': 'friend'}),
-        'whoami': {
-            **evt.get('rsvp_whoami', {}),
-            "ip": client_ip,
-            "ip_forwarded": forwarded_ip,
-        }
+        'whoami': (
+            {"uuid": str(browser_uuid)} if browser_uuid and browser_uuid.version == 4 else {}
+        ),
     }
 
 

@@ -76,7 +76,11 @@ class VolunteerNotificationTests(unittest.TestCase):
             **changes,
         }
         response = main.lambda_handler(
-            {"body": json.dumps(payload), "requestContext": {"http": {"sourceIp": "127.0.0.1"}}},
+            {
+                "body": json.dumps(payload),
+                "requestContext": {"http": {"sourceIp": "192.0.2.1"}},
+                "headers": {"x-forwarded-for": "192.0.2.2"},
+            },
             self.context,
         )
         return response["statusCode"], json.loads(response["body"])
@@ -87,6 +91,20 @@ class VolunteerNotificationTests(unittest.TestCase):
         self.assertEqual(json.loads(response["body"]), {"messages": list(main.SIGNUP_PROGRESS_MESSAGES)})
         self.assertEqual(self.requests, [])
         self.email.send_email.assert_not_called()
+
+    def test_signup_writes_only_an_optional_browser_uuid_to_whoami(self):
+        browser_uuid = "e297ef37-8840-4b9e-9bbb-9be105feca2e"
+        for metadata, expected in (
+            ({"uuid": browser_uuid, "ip": "192.0.2.3", "resolution": "1920x1080"}, {"uuid": browser_uuid}),
+            ({"uuid": "192.0.2.4"}, {}),
+            (None, {}),
+        ):
+            with self.subTest(metadata=metadata):
+                start = len(self.requests)
+                self.assertEqual(
+                    self.submit(rsvp_whoami=metadata, volunteer_submission_id=None)[0], 200
+                )
+                self.assertEqual(json.loads(self.requests[start].content)["whoami"], expected)
 
     def test_rejects_volunteer_submissions_without_contact_information(self):
         self.assertEqual(
