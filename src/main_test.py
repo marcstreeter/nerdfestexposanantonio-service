@@ -97,13 +97,62 @@ class VolunteerNotificationTests(unittest.TestCase):
         self.email.send_email.assert_not_called()
 
     def test_accepts_a_volunteer_signup_with_email_or_phone_alone(self):
-        for contact in ({"email": "jo@example.test"}, {"phone": "2105550123"}):
+        contacts = (
+            {"email": "jo@example.test"},
+            {"email": "jo+volunteer@events.example.test"},
+            {"phone": "2105550123"},
+            {"phone": "+1 (210) 555-0123"},
+            {"phone": "+44 20 7946 0958"},
+        )
+        for contact in contacts:
             with self.subTest(contact=contact):
                 self.assertEqual(self.submit(
                     rsvp_contact={"signup_type": "volunteer", **contact},
                     volunteer_submission_id=None,
                 )[0], 200)
-        self.assertEqual(len(self.rows), 2)
+        self.assertEqual(len(self.rows), len(contacts))
+
+    def test_rejects_invalid_phones_before_saving_or_sending(self):
+        for phone in ("1", "+1 210 555", "210-ABC-0123", 2105550123):
+            with self.subTest(phone=phone):
+                self.assertEqual(
+                    self.submit(rsvp_contact={"signup_type": "volunteer", "phone": phone}),
+                    (400, {"error": "invalid_phone"}),
+                )
+        self.assertEqual(self.requests, [])
+        self.email.send_email.assert_not_called()
+
+    def test_normalizes_phone_before_saving_or_emailing_the_signup(self):
+        numbers = (
+            ("(210) 555-0123", "+12105550123"),
+            ("1.210.555.0123", "+12105550123"),
+            ("+1 (210) 555-0123", "+12105550123"),
+            ("+44 20 7946 0958", "+442079460958"),
+        )
+        for supplied, normalized in numbers:
+            with self.subTest(supplied=supplied):
+                self.assertEqual(self.submit(
+                    rsvp_contact={"signup_type": "volunteer", "phone": supplied},
+                    volunteer_submission_id=None,
+                )[0], 200)
+                entry = list(self.rows.values())[-1]
+                self.assertEqual(entry["contact"]["phone"], normalized)
+                message = self.email.send_email.call_args.kwargs["Content"]["Simple"]["Body"]["Text"]["Data"]
+                self.assertIn(f"Phone: {normalized}", message)
+
+    def test_rejects_invalid_email_even_if_a_phone_is_provided(self):
+        for email in ("jo", "jo@localhost", "jo@example..test", "jo@-mail.example.test"):
+            with self.subTest(email=email):
+                self.assertEqual(
+                    self.submit(rsvp_contact={
+                        "signup_type": "volunteer",
+                        "email": email,
+                        "phone": "2105550123",
+                    }),
+                    (400, {"error": "invalid_email"}),
+                )
+        self.assertEqual(self.requests, [])
+        self.email.send_email.assert_not_called()
 
     def test_saves_and_sends_a_formatted_email_with_cloudwatch_links_once(self):
         self.assertEqual(self.submit(), (200, {"registered": True}))

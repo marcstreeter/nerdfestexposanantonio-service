@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import re
 import uuid
 from functools import lru_cache
 from html import escape
@@ -53,6 +54,17 @@ def lambda_handler(event, context):
         }
 
     contact = entry["contact"]
+    email = contact.get("email") if isinstance(contact, dict) else None
+    if email is not None and not valid_signup_email(email):
+        return {"statusCode": 400, "body": json.dumps({"error": "invalid_email"})}
+
+    phone = contact.get("phone") if isinstance(contact, dict) else None
+    if phone is not None:
+        normalized_phone = normalize_signup_phone(phone)
+        if normalized_phone is None:
+            return {"statusCode": 400, "body": json.dumps({"error": "invalid_phone"})}
+        contact = entry["contact"] = {**contact, "phone": normalized_phone}
+
     interests = entry["interests"]
     volunteer_form = isinstance(contact, dict) and contact.get("signup_type") == "volunteer"
     volunteer_role = isinstance(interests, list) and any(
@@ -93,6 +105,30 @@ def lambda_handler(event, context):
             'statusCode': 500,
             'body': json.dumps(str(e))
         }
+
+
+def valid_signup_email(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    email = value.strip()
+    if not email:
+        return True
+    local_part = r"[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+"
+    domain_label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+    return re.fullmatch(rf"{local_part}@{domain_label}(?:\.{domain_label})+", email) is not None
+
+
+def normalize_signup_phone(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    if not value.strip():
+        return ""
+    phone = re.sub(r"[\s().-]", "", value)
+    if re.fullmatch(r"[0-9]{10}", phone):
+        return "+1" + phone
+    if re.fullmatch(r"1[0-9]{10}", phone):
+        return "+" + phone
+    return phone if re.fullmatch(r"\+(?:1[0-9]{10}|[2-9][0-9]{7,14})", phone) else None
 
 
 def request_payload(event: dict) -> dict:
