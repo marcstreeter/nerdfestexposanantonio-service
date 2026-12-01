@@ -111,3 +111,10 @@ that ID and check whether SES accepted the message. Set the status to `sent`
 if accepted, or reset it to `pending` and retry with the same ID if confirmed
 unsent. The logs record the submission ID, Lambda request ID, and SES message
 ID on acceptance.
+
+With `VOLUNTEER_CONFIRMATION_FROM` set, a new volunteer signup with an email
+address also records `volunteer_confirmation`. It uses the same state
+transitions and submission ID as the organizer notification, with separate
+delivery status. A confirmation failure leaves the signup registered. A
+`pending` confirmation can be retried with the original request and submission
+ID. For `sending`, check the confirmation logs before retrying.

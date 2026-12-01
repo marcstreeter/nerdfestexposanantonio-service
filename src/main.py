@@ -20,8 +20,8 @@ logger.setLevel(logging.INFO)
 
 VOLUNTEER_EMAIL_ADDRESS = "marc.alan.streeter@gmail.com"
 SIGNUP_PROGRESS_MESSAGES = (
-    "Revving up to 88 mph…",
-    "Charging up 1.21 gigawatts…",
+    "Revving up to 141.6 km/h…",
+    "Charging up 1,210 megawatts…",
     "Dialing the 2400-baud modem…",
     "Transferring to a 3½-inch floppy…",
     "Practicing wax on, wax off…",
@@ -85,14 +85,26 @@ def lambda_handler(event, context):
                 return {"statusCode": 400, "body": json.dumps({"error": "invalid_submission_id"})}
         else:
             submission_id = str(uuid.uuid4())
+        confirmation_from = os.getenv("VOLUNTEER_CONFIRMATION_FROM", "").strip()
         try:
-            complete = register_volunteer(entry, submission_id, context)
+            complete = register_volunteer(
+                entry, submission_id, context, confirmation_enabled=bool(confirmation_from)
+            )
         except Exception as error:
             logger.error("Volunteer signup failed submission_id=%s error=%s",
                          submission_id, type(error).__name__)
             complete = False
         if not complete:
             return {"statusCode": 503, "body": json.dumps({"error": "notification_unavailable"})}
+        if confirmation_from and email and email.strip():
+            try:
+                send_volunteer_confirmation(submission_id, confirmation_from)
+            except Exception as error:
+                logger.error(
+                    "Volunteer confirmation failed submission_id=%s error=%s",
+                    submission_id,
+                    type(error).__name__,
+                )
         return {"statusCode": 200, "body": json.dumps({"registered": True})}
 
     try:
@@ -190,17 +202,22 @@ def rsvp(entry: dict) -> dict:
     return {'data': response.data}
 
 
-def register_volunteer(entry: dict, submission_id: str, context) -> bool:
+def register_volunteer(
+    entry: dict, submission_id: str, context, *, confirmation_enabled: bool
+) -> bool:
     from botocore.exceptions import ClientError, NoCredentialsError
 
     table = supabase_client().table("rsvp")
+    record = {
+        **entry,
+        "uuid": str(entry["uuid"]),
+        "volunteer_submission_id": submission_id,
+        "volunteer_notification": "pending",
+    }
+    if confirmation_enabled and entry["contact"].get("email", "").strip():
+        record["volunteer_confirmation"] = "pending"
     table.upsert(
-        {
-            **entry,
-            "uuid": str(entry["uuid"]),
-            "volunteer_submission_id": submission_id,
-            "volunteer_notification": "pending",
-        },
+        record,
         on_conflict="volunteer_submission_id",
         ignore_duplicates=True,
         returning="minimal",
@@ -255,6 +272,64 @@ def register_volunteer(entry: dict, submission_id: str, context) -> bool:
         "volunteer_submission_id", submission_id
     ).execute()
     return True
+
+
+def send_volunteer_confirmation(submission_id: str, sender: str) -> None:
+    from botocore.exceptions import ClientError, NoCredentialsError
+
+    signup = supabase_client().table("rsvp")
+    claimed = (
+        signup.update({"volunteer_confirmation": "sending"})
+        .eq("volunteer_submission_id", submission_id)
+        .eq("volunteer_notification", "sent")
+        .eq("volunteer_confirmation", "pending")
+        .execute()
+    ).data
+    if not claimed:
+        return
+
+    recipient = claimed[0]["contact"]["email"].strip()
+    try:
+        message = volunteer_email_client().send_email(
+            FromEmailAddress=sender,
+            Destination={"ToAddresses": [recipient]},
+            Content={"Simple": {
+                "Subject": {"Data": "Thanks for volunteering at Nerd Fest + Expo!", "Charset": "UTF-8"},
+                "Body": {"Text": {
+                    "Data": (
+                        "Thanks for signing up to volunteer at Nerd Fest + Expo!\n\n"
+                        "We’ve received your signup and will be in touch about next steps.\n\n"
+                        "If this message landed in your spam or junk folder, please mark it as "
+                        "“Not spam” so you’re more likely to see our volunteer updates.\n\n"
+                        "Thanks,\nThe Nerd Fest + Expo team"
+                    ),
+                    "Charset": "UTF-8",
+                }},
+            }},
+        )
+    except (ClientError, NoCredentialsError) as error:
+        if isinstance(error, NoCredentialsError) or (
+            400 <= error.response["ResponseMetadata"]["HTTPStatusCode"] < 500
+        ):
+            signup.update({"volunteer_confirmation": "pending"}).eq(
+                "volunteer_submission_id", submission_id
+            ).execute()
+        if isinstance(error, ClientError):
+            logger.error(
+                "Volunteer confirmation rejected submission_id=%s ses_code=%s",
+                submission_id,
+                error.response["Error"]["Code"],
+            )
+        raise
+
+    logger.info(
+        "Volunteer confirmation accepted submission_id=%s message_id=%s",
+        submission_id,
+        message["MessageId"],
+    )
+    signup.update({"volunteer_confirmation": "sent"}).eq(
+        "volunteer_submission_id", submission_id
+    ).execute()
 
 
 @lru_cache(maxsize=1)
