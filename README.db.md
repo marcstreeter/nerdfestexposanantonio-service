@@ -35,13 +35,7 @@ The database is currently being set up like so:
 #     total smallint NOT NULL CHECK (total >= 1 AND total <= 5),  -- Small integer, required, limits attendees to a max of 5
 #     interests jsonb,  -- JSON object, optional, stores interests in events
 #     network jsonb,    -- JSON object, optional, records who/what told the person about the event
-#     whoami jsonb NOT NULL CHECK (
-#         jsonb_typeof(whoami) = 'object' AND (
-#             (whoami ? 'ip' AND whoami->>'ip' IS NOT NULL) OR
-#             (whoami ? 'unique' AND whoami->>'unique' IS NOT NULL) OR
-#             (whoami ? 'cookie' AND whoami->>'cookie' IS NOT NULL)
-#         )
-#     )  -- JSON object, required, must include at least one of the keys: 'ip', 'uuid', or 'cookie' with a non-empty value
+#     whoami jsonb NOT NULL CHECK (jsonb_typeof(whoami) = 'object')
 # );
 #
 # Environment Variables:
@@ -94,6 +88,13 @@ The database is currently being set up like so:
 #   )
 # }
 ```
+
+## RSVP metadata
+
+Apply [rsvp_privacy.sql](sql/rsvp_privacy.sql) to an existing database before
+deploying the RSVP Lambda that removes IP collection. The Lambda saves only an
+optional browser UUID in `whoami`. The migration accepts an empty object and
+does not modify existing RSVP rows.
 
 ## Volunteer notifications
 
