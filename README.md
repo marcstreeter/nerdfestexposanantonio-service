@@ -41,6 +41,16 @@ The following environment is expected:
    Gateway endpoint. Set `PUBLIC_RSVP_ENDPOINT` at site build time to use
    a different endpoint.
 
+For volunteer confirmation emails, reapply that SQL migration to add the
+confirmation status column. Set `VOLUNTEER_CONFIRMATION_FROM` on the Lambda to a
+verified SES address. Grant `ses:SendEmail` for that sender to volunteer
+recipients, keeping the organizer notification's existing permissions.
+The Lambda's SES region needs
+[SES production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html)
+to reach volunteers with unverified addresses. Set the Lambda timeout to
+allow both SES calls and their database updates while staying within the web
+request timeout.
+
 The notification includes a formatted summary, the signup reference, and
 links to the CloudWatch log stream and log group. The links require AWS
 console access to the Lambda logs.

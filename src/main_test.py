@@ -54,9 +54,10 @@ class VolunteerNotificationTests(unittest.TestCase):
         submission_id = request.url.params["volunteer_submission_id"].removeprefix("eq.")
         entry = self.rows[submission_id]
         if request.method == "PATCH":
-            required_state = request.url.params.get("volunteer_notification")
-            if required_state and required_state != f'eq.{entry["volunteer_notification"]}':
-                return httpx.Response(200, json=[])
+            for column in ("volunteer_notification", "volunteer_confirmation"):
+                required_state = request.url.params.get(column)
+                if required_state and required_state != f"eq.{entry.get(column)}":
+                    return httpx.Response(200, json=[])
             entry.update(json.loads(request.content))
         return httpx.Response(200, json=[entry])
 
@@ -199,6 +200,61 @@ class VolunteerNotificationTests(unittest.TestCase):
         self.email.send_email.side_effect = None
         self.assertEqual(self.submit()[0], 200)
         self.assertEqual(len(self.rows), 1)
+
+    @patch.dict(main.os.environ, {"VOLUNTEER_CONFIRMATION_FROM": "volunteer@example.org"})
+    def test_confirms_an_email_signup_once_and_skips_phone_only_signups(self):
+        self.assertEqual(self.submit()[0], 200)
+        self.assertEqual(self.submit()[0], 200)
+        self.assertEqual(self.rows[self.submission_id]["volunteer_confirmation"], "sent")
+        self.assertEqual(self.email.send_email.call_count, 2)
+        confirmation = self.email.send_email.call_args.kwargs
+        self.assertEqual(confirmation["FromEmailAddress"], "volunteer@example.org")
+        self.assertEqual(confirmation["Destination"], {"ToAddresses": ["jo@example.test"]})
+        text = confirmation["Content"]["Simple"]["Body"]["Text"]["Data"]
+        self.assertIn("Thanks for signing up", text)
+        self.assertIn("will be in touch", text)
+        self.assertIn("Not spam", text)
+        self.assertEqual(self.submit(
+            volunteer_submission_id=None,
+            rsvp_contact={"signup_type": "volunteer", "phone": "2105550123", "email": ""},
+        )[0], 200)
+        self.assertEqual(self.email.send_email.call_count, 3)
+        self.assertEqual(
+            self.email.send_email.call_args.kwargs["Destination"],
+            {"ToAddresses": [main.VOLUNTEER_EMAIL_ADDRESS]},
+        )
+
+    @patch.dict(main.os.environ, {"VOLUNTEER_CONFIRMATION_FROM": "volunteer@example.org"})
+    def test_confirmation_rejection_preserves_signup_and_can_be_retried(self):
+        self.email.send_email.side_effect = [
+            {"MessageId": "organizer"},
+            ClientError(
+                {"Error": {"Code": "MessageRejected"}, "ResponseMetadata": {"HTTPStatusCode": 400}},
+                "SendEmail",
+            ),
+            {"MessageId": "confirmation"},
+        ]
+        self.assertEqual(self.submit(), (200, {"registered": True}))
+        entry = self.rows[self.submission_id]
+        self.assertEqual(entry["volunteer_notification"], "sent")
+        self.assertEqual(entry["volunteer_confirmation"], "pending")
+        self.assertEqual(self.submit(
+            rsvp_contact={"signup_type": "volunteer", "email": "different@example.test"},
+        )[0], 200)
+        self.assertEqual(entry["volunteer_confirmation"], "sent")
+        self.assertEqual(self.email.send_email.call_count, 3)
+        self.assertEqual(
+            self.email.send_email.call_args.kwargs["Destination"],
+            {"ToAddresses": ["jo@example.test"]},
+        )
+
+    @patch.dict(main.os.environ, {"VOLUNTEER_CONFIRMATION_FROM": "volunteer@example.org"})
+    def test_confirmation_with_unknown_outcome_is_not_repeated(self):
+        self.email.send_email.side_effect = [{"MessageId": "organizer"}, TimeoutError()]
+        self.assertEqual(self.submit()[0], 200)
+        self.assertEqual(self.rows[self.submission_id]["volunteer_confirmation"], "sending")
+        self.assertEqual(self.submit()[0], 200)
+        self.assertEqual(self.email.send_email.call_count, 2)
 
     def test_does_not_repeat_a_send_with_an_unknown_outcome(self):
         self.email.send_email.side_effect = TimeoutError()
