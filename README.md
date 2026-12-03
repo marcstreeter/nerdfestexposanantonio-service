@@ -38,6 +38,29 @@ Set `PUBLIC_RSVP_ENDPOINT` at build time to use a different endpoint.
 Review attendee and volunteer signups in Supabase. Remove both RSVP and event
 alert rows manually after the event.
 
+## Volunteer signup emails
+
+Every volunteer signup emails the organizer (`VOLUNTEER_EMAIL_ADDRESS` in
+`src/main.py`) through Amazon SES. A signup whose email isn't sent answers 503
+so the site can retry it. `VolunteerEmailsAreRequiredTests` in
+`src/main_test.py` guards this, and the deploy waits for the tests.
+
+1. Verify `marc.alan.streeter@gmail.com` in Amazon SES in the Lambda's region.
+   It is both the sender and the recipient.
+2. Grant the Lambda execution role `ses:SendEmail` scoped to that sender and
+   recipient (the role's `VolunteerSignupEmail` inline policy). Keep the Lambda
+   timeout at 20 seconds to allow for the Supabase requests and the email call.
+
+Confirmation emails to volunteers are optional. Set `VOLUNTEER_CONFIRMATION_FROM`
+on the Lambda to a verified SES address, grant `ses:SendEmail` for that sender to
+any recipient, and request
+[SES production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html)
+to reach unverified addresses. The deploy workflow currently sets the Lambda's
+environment to the Supabase variables only, so add it there too.
+
+The organizer email includes a formatted summary, the signup reference, and
+links to the CloudWatch log stream and log group.
+
 The signup dialog reads its rotating messages from `SIGNUP_PROGRESS_MESSAGES`
 in `src/main.py`. Update the list and deploy the Lambda to change the phrases.
 
