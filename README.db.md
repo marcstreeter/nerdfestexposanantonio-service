@@ -111,7 +111,16 @@ Gateway route or a development endpoint.
 Apply [volunteer_notifications.sql](sql/volunteer_notifications.sql) before
 deploying the Lambda. The service uses its `volunteer_submission_id` column to
 deduplicate retried volunteer signups. Filter for non-null submission IDs to
-find volunteer signups. New signups are saved directly in Supabase.
+find volunteer signups.
+
+A volunteer row's `volunteer_notification` starts as `pending`. The Lambda
+claims it as `sending` and marks it `sent` when SES accepts the organizer email.
+A definite SES rejection returns it to `pending`, so the site's retry with the
+same `volunteer_submission_id` sends it. For a row left in `sending`, search
+CloudWatch for that ID: set it to `sent` if SES accepted the message, or to
+`pending` and retry if it wasn't sent. `volunteer_confirmation` tracks the
+optional confirmation to the volunteer the same way; its failure leaves the
+signup registered.
 
 The `reservation-exists` action accepts an opaque `reservation_id` and a
 `kind` of `attendee` or `volunteer`. The browser keeps the ID after signup.
