@@ -88,33 +88,34 @@ The database is currently being set up like so:
 #   )
 # }
 ```
+## Event update requests
 
-## RSVP metadata
+On an existing database, apply [rsvp_privacy.sql](sql/rsvp_privacy.sql) before
+deploying the Lambda that drops IP and device metadata from new signup records.
+The updated Lambda stores only the browser UUID in `whoami` when available,
+and stores an empty object otherwise.
 
-Apply [rsvp_privacy.sql](sql/rsvp_privacy.sql) to an existing database before
-deploying the RSVP Lambda that removes IP collection. The Lambda saves only an
-optional browser UUID in `whoami`. The migration accepts an empty object and
-does not modify existing RSVP rows.
+Apply [event_alerts.sql](sql/event_alerts.sql) in Supabase before deploying the
+updated RSVP Lambda. The Lambda needs a server-side service role key. Event
+requests reuse the contact on an RSVP matched by its browser UUID. They also
+accept a new email or phone number when no saved contact exists for the
+requested channel. One row per browser, event, and channel keeps retries
+idempotent. Responses never return a saved contact or echo the request.
 
-## Volunteer notifications
+The endpoint stores opt-ins. Email and SMS delivery are a separate integration.
+The site can point `PUBLIC_EVENT_ALERTS_ENDPOINT` at either this Lambda's API
+Gateway route or a development endpoint.
 
-Apply [volunteer_notifications.sql](sql/volunteer_notifications.sql) in Supabase
-before deploying the Lambda. Volunteer submissions are stored in `public.rsvp`
-alongside other signups. Filter on `volunteer_submission_id IS NOT NULL` to see
-volunteer signups processed by this integration.
+## Reservation checks and volunteer signups
 
-A row starts as `pending`. The Lambda claims it as `sending` and marks it
-`sent` when Amazon SES accepts the email. A definitive SES rejection returns
-the row to `pending` so the original request can be retried with the same
-`volunteer_submission_id`. For a row left in `sending`, search CloudWatch for
-that ID and check whether SES accepted the message. Set the status to `sent`
-if accepted, or reset it to `pending` and retry with the same ID if confirmed
-unsent. The logs record the submission ID, Lambda request ID, and SES message
-ID on acceptance.
+Apply [volunteer_notifications.sql](sql/volunteer_notifications.sql) before
+deploying the Lambda. The service uses its `volunteer_submission_id` column to
+deduplicate retried volunteer signups. Filter for non-null submission IDs to
+find volunteer signups. New signups are saved directly in Supabase.
 
-With `VOLUNTEER_CONFIRMATION_FROM` set, a new volunteer signup with an email
-address also records `volunteer_confirmation`. It uses the same state
-transitions and submission ID as the organizer notification, with separate
-delivery status. A confirmation failure leaves the signup registered. A
-`pending` confirmation can be retried with the original request and submission
-ID. For `sending`, check the confirmation logs before retrying.
+The `reservation-exists` action accepts an opaque `reservation_id` and a
+`kind` of `attendee` or `volunteer`. The browser keeps the ID after signup.
+The action replies with a JSON boolean and queries only the row ID.
+
+Delete event signup and alert rows manually after the event. Review the
+database backup retention separately when planning removal.
