@@ -454,6 +454,26 @@ def hidden_value(prompt):
         return getpass.getpass(prompt).strip()
 
 
+FACEBOOK_PUBLIC_LOGIN_NOTICE = (
+    "Public Facebook Login requires Meta approval. If Meta requires business verification, "
+    "you’ll need a registered business or organization and documents Meta accepts. "
+    "Leave Facebook disabled if you can’t complete verification."
+)
+
+
+FACEBOOK_PUBLISH_STEPS = (
+    "Test Facebook sign-in with a Meta app-role account.",
+    "In Meta for Developers, open your app and go to Review → App Review → Verification. "
+    "Connect an existing Meta business portfolio, or choose Create a business portfolio "
+    "and enter the event’s public name, your name, and a contact email you use for the event. "
+    "A Meta portfolio is created online and does not register a business with your city. "
+    "If Meta asks to verify the organization, follow the requirements shown for the app.",
+    "Complete the remaining requirements under Review and Publish. After publishing, "
+    "test Facebook sign-in with an account that has no app role.",
+    "Meta app dashboard: https://developers.facebook.com/apps/",
+)
+
+
 def guide_facebook(domain, callback_url, update=False):
     print("\nFacebook Login setup\n\n1. Open My Apps")
     print("Open https://developers.facebook.com/apps/. If you’re already on Meta for Developers, click My Apps.")
@@ -631,7 +651,9 @@ def general_setup():
         for provider, options in (("Google", []), ("Facebook", ["--facebook-guide"])):
             print()
             print_section(provider)
-            if configured_values(provider) or input(
+            if provider == "Facebook":
+                print(FACEBOOK_PUBLIC_LOGIN_NOTICE)
+            if (provider != "Facebook" and configured_values(provider)) or input(
                 f"Set up {provider} sign-in too? [y/N] "
             ).strip().lower() in {"y", "yes"}:
                 results[provider] = "Incomplete"
@@ -715,11 +737,7 @@ def general_setup():
             "Submit a test signup and verify it appears under My Volunteer Signups after signing out and back in.",
         ])
         if results["Facebook"].startswith(("Enabled in Cognito", "Already enabled in Cognito")):
-            next_steps.append(
-                "Test Facebook sign-in with a Meta app-role account. Complete Meta’s publishing "
-                "requirements before enabling public sign-in.\n"
-                "   https://developers.facebook.com/apps/"
-            )
+            next_steps.extend(FACEBOOK_PUBLISH_STEPS)
 
         print("\nNext steps")
         for number, step in enumerate(next_steps, 1):
@@ -763,8 +781,9 @@ def main(argv=None, *, in_general_setup=False):
 
     project = ""
     provider_values = configured_values(args.provider) if args.from_env and args.provider else {}
-    if args.facebook_guide and not in_general_setup:
+    if args.provider == "Facebook" and not in_general_setup:
         print_section("Facebook")
+        print(FACEBOOK_PUBLIC_LOGIN_NOTICE)
     if provider_values and retain_settings(args.provider, provider_values):
         return
 
@@ -925,9 +944,9 @@ def main(argv=None, *, in_general_setup=False):
     aws(region, "update-user-pool-client", payload=client)
     print(f"{args.provider} and native Cognito sign-in are enabled on the app client.")
     if args.facebook_guide:
-        print("Test with a Meta app-role account. Before public launch, complete the requirements shown "
-              "under Review and Publish, then test with an account outside your app roles.")
-        print("Meta App Review: https://developers.facebook.com/docs/resp-plat-initiatives/app-review/introduction")
+        print("\nNext steps")
+        for number, step in enumerate(FACEBOOK_PUBLISH_STEPS, 1):
+            print(f"  {number}. {step}")
     return 0
 
 
