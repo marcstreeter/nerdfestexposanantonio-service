@@ -81,7 +81,7 @@ def lambda_handler(event, context):
 
         if action in details_actions:
             try:
-                return account_response(200, volunteer_details(account_sub, payload, action, claims))
+                return account_response(200, volunteer_details(account_sub, payload, action, claims, context))
             except jwt.InvalidTokenError:
                 return account_response(401, {"error": "unauthorized"})
             except InvalidVolunteerDetails:
@@ -170,11 +170,26 @@ def lambda_handler(event, context):
                    for value in (contact.get("email"), contact.get("phone"))):
             return account_response(400, {"error": "contact_required"})
         entry["volunteer_submission_id"] = str(uuid.uuid4())
+        entry["volunteer_notification"] = "pending"
         try:
-            supabase_client().table("rsvp").upsert(
+            table = supabase_client().table("rsvp")
+            table.upsert(
                 entry, on_conflict="volunteer_account_sub,volunteer_account_request_id",
                 ignore_duplicates=True, returning="minimal",
             ).execute()
+            rows = (
+                table.select("volunteer_submission_id,volunteer_notification")
+                .eq("volunteer_account_sub", account_sub)
+                .eq("volunteer_account_request_id", submission_id)
+                .execute()
+            ).data
+            if not rows:
+                raise RuntimeError("Saved account signup could not be found")
+            saved = rows[0]
+            if saved["volunteer_notification"] in ("pending", "sending") and not send_organizer_notification(
+                table, saved["volunteer_submission_id"], context
+            ):
+                return account_response(503, {"error": "notification_unavailable"})
         except Exception:
             logger.error("Account signup could not be saved")
             return account_response(503, {"error": "unavailable"})
@@ -300,6 +315,8 @@ def clean_volunteer_profile(profile: object) -> dict:
     email = fields["email"]
     if phone is None or not valid_signup_email(email) or not (email or phone):
         raise InvalidVolunteerDetails()
+    if "event_updates" not in profile:
+        return {**fields, "phone": phone}
     updates = profile.get("event_updates")
     if not isinstance(updates, list) or any(
         not ((channel == "email" and email) or (channel == "sms" and phone))
@@ -309,7 +326,7 @@ def clean_volunteer_profile(profile: object) -> dict:
     return {**fields, "phone": phone, "event_updates": list(dict.fromkeys(updates))}
 
 
-def volunteer_details(subject: str, payload: dict, action: str, access_claims: dict) -> dict:
+def volunteer_details(subject: str, payload: dict, action: str, access_claims: dict, context) -> dict:
     params = {"subject": subject}
     provider_email = ""
     if action == "account-volunteer-details":
@@ -337,11 +354,15 @@ def volunteer_details(subject: str, payload: dict, action: str, access_claims: d
                 for role in interests
             ):
                 raise InvalidVolunteerDetails()
+            signup_notifications = contact.get("signup_notifications")
+            if "signup_notifications" in contact and not isinstance(signup_notifications, bool):
+                raise InvalidVolunteerDetails()
             params["signup_changes"] = {
                 "request_id": request_id,
                 "interests": interests,
                 "contact": {
                     "signup_type": "volunteer",
+                    **({"signup_notifications": signup_notifications} if signup_notifications is not None else {}),
                     **{key: value for key in ("comment", "other_volunteer_role")
                        if isinstance(value := contact.get(key), str)},
                 },
@@ -349,7 +370,11 @@ def volunteer_details(subject: str, payload: dict, action: str, access_claims: d
                             if isinstance(value := network.get(key), str)},
             }
 
-    details = supabase_client().rpc("volunteer_signup_details", params).execute().data
+    client = supabase_client()
+    details = client.rpc("volunteer_signup_details", params).execute().data
+    notification_id = details.pop("organizer_notification_id", None)
+    if notification_id and not send_organizer_notification(client.table("rsvp"), notification_id, context):
+        raise RuntimeError("Organizer notification has not completed")
     signup = details["signup"] or {}
     contact = signup.get("contact") or {}
     try:
@@ -532,8 +557,6 @@ def supabase_client() -> Client:
 def register_volunteer(
     entry: dict, submission_id: str, context, *, confirmation_enabled: bool
 ) -> bool:
-    from botocore.exceptions import ClientError, NoCredentialsError
-
     table = supabase_client().table("rsvp")
     record = {
         **entry,
@@ -551,7 +574,13 @@ def register_volunteer(
     ).execute()
     request_id = getattr(context, "aws_request_id", "local")
     logger.info("Volunteer signup saved submission_id=%s request_id=%s", submission_id, request_id)
+    return send_organizer_notification(table, submission_id, context)
 
+
+def send_organizer_notification(table, submission_id: str, context) -> bool:
+    from botocore.exceptions import ClientError, NoCredentialsError
+
+    request_id = getattr(context, "aws_request_id", "local")
     client = volunteer_email_client()
     claimed = (
         table.update({"volunteer_notification": "sending"})

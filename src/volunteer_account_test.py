@@ -41,6 +41,12 @@ class VolunteerAccountTests(unittest.TestCase):
             self.profile_rows.setdefault(profile["account_sub"], profile["email"])
             return httpx.Response(201)
         if request.method == "GET":
+            if request.url.params.get("select") == "volunteer_submission_id,volunteer_notification":
+                entry = json.loads(self.requests[-2].content)
+                return httpx.Response(200, json=[{
+                    "volunteer_submission_id": entry["volunteer_submission_id"],
+                    "volunteer_notification": entry["volunteer_notification"],
+                }])
             rows = self.rsvp_rows if request.url.path == "/rsvp" else self.alert_rows
             return httpx.Response(200, json=rows)
         return httpx.Response(201)
@@ -93,6 +99,7 @@ class VolunteerAccountTests(unittest.TestCase):
         with (
             patch.dict("os.environ", {"COGNITO_ISSUER": issuer, "COGNITO_CLIENT_ID": client_id}),
             patch.object(main, "cognito_keys") as keys,
+            patch.object(main, "send_organizer_notification", return_value=True) as notify,
         ):
             keys.return_value.get_signing_key_from_jwt.return_value = jwk
             for invalid in (
@@ -125,8 +132,11 @@ class VolunteerAccountTests(unittest.TestCase):
                 {"email": "manual@example.test"},
             )
             self.assertEqual(call(signup)["statusCode"], 200)
-            write = self.requests[-1]
+            write = self.requests[-2]
             entry = json.loads(write.content)
+            self.assertEqual(entry["volunteer_notification"], "pending")
+            self.assertNotIn("volunteer_confirmation", entry)
+            self.assertEqual(notify.call_args.args[1], entry["volunteer_submission_id"])
             self.assertEqual(entry["volunteer_account_sub"], self.visitor)
             self.assertEqual(entry["volunteer_account_request_id"], other_account)
             self.assertEqual(entry["whoami"], {})
