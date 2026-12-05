@@ -27,15 +27,17 @@ VIEW_VOLUNTEER_SIGNUPS = "view_volunteer_signups"
 EDIT_VOLUNTEER_REVIEWS = "edit_volunteer_reviews"
 VIEW_USERS = "view_users"
 EDIT_USER_ROLES = "edit_user_roles"
+EDIT_USER_NOTES = "edit_user_notes"
 USER_ROLES = ("admin", "volunteer", "attendee")
 GROUP_PERMISSIONS = {
-    "admin": frozenset({VIEW_VOLUNTEER_SIGNUPS, EDIT_VOLUNTEER_REVIEWS, VIEW_USERS, EDIT_USER_ROLES}),
+    "admin": frozenset({VIEW_VOLUNTEER_SIGNUPS, EDIT_VOLUNTEER_REVIEWS, VIEW_USERS, EDIT_USER_ROLES, EDIT_USER_NOTES}),
 }
 VOLUNTEER_ADMIN_ACTIONS = {
     "admin-volunteer-list": VIEW_VOLUNTEER_SIGNUPS,
     "admin-volunteer-save": EDIT_VOLUNTEER_REVIEWS,
     "admin-volunteer-users": VIEW_USERS,
     "admin-volunteer-user-role": EDIT_USER_ROLES,
+    "admin-volunteer-user-notes": EDIT_USER_NOTES,
 }
 
 VOLUNTEER_EMAIL_ADDRESS = "marc.alan.streeter@gmail.com"
@@ -316,6 +318,8 @@ def admin_volunteer(event: dict, payload: dict, action: str) -> dict:
             return admin_users(payload, claims)
         if action == "admin-volunteer-user-role":
             return admin_save_user_role(payload, claims)
+        if action == "admin-volunteer-user-notes":
+            return admin_save_user_notes(payload)
         if action == "admin-volunteer-list":
             cursor = payload.get("before")
             if cursor is not None and not valid_signup_id(cursor):
@@ -398,6 +402,7 @@ def admin_users(payload: dict, claims: dict) -> dict:
         users.append({
             "username": account["Username"],
             "signup_subject": signup_subject,
+            "subject": subject,
             "name": attributes.get("name"),
             "email": attributes.get("email"),
             "enabled": account["Enabled"],
@@ -414,17 +419,51 @@ def admin_users(payload: dict, claims: dict) -> dict:
         volunteered = {signup["volunteer_account_sub"] for signup in signups}
 
     if users:
+        note_rows = supabase_client().table("admin_user_notes").select("account_subject,pseudonym,notes").in_(
+            "account_subject", [user["subject"] for user in users],
+        ).execute().data
+        notes_by_subject = {row["account_subject"]: row for row in note_rows}
         with ThreadPoolExecutor(max_workers=4) as executor:
             memberships = executor.map(lambda user: user_groups(client, pool, user["username"]), users)
             for user, groups in zip(users, memberships):
                 normalized = {group.lower() for group in groups}
                 user["role"] = next(role for role in USER_ROLES if role == "attendee" or role in normalized)
                 user["volunteered"] = user.pop("signup_subject") in volunteered
+                note = notes_by_subject.get(user.pop("subject"), {})
+                user["pseudonym"] = note.get("pseudonym", "")
+                user["notes"] = note.get("notes", "")
 
     return account_response(200, {
         "users": users, "next": page.get("PaginationToken"),
         "can_edit": EDIT_USER_ROLES in account_permissions(claims),
+        "can_edit_notes": EDIT_USER_NOTES in account_permissions(claims),
     })
+
+
+def admin_save_user_notes(payload: dict) -> dict:
+    username, changes = payload.get("username"), payload.get("changes")
+    if not isinstance(username, str) or not 1 <= len(username) <= 128 or not isinstance(changes, dict) or not changes:
+        return account_response(400, {"error": "invalid_user_notes"})
+    limits = {"pseudonym": 100, "notes": 4000}
+    for field, value in changes.items():
+        if field not in limits or not isinstance(value, str) or len(value) > limits[field] or "\x00" in value:
+            return account_response(400, {"error": "invalid_user_notes"})
+
+    client, pool = user_directory()
+    try:
+        account = client.admin_get_user(UserPoolId=pool, Username=username)
+    except client.exceptions.UserNotFoundException:
+        return account_response(404, {"error": "user_not_found"})
+    subject = next((entry["Value"] for entry in account.get("UserAttributes", []) if entry["Name"] == "sub"), None)
+    if not subject:
+        return account_response(404, {"error": "user_not_found"})
+
+    if "pseudonym" in changes:
+        changes = {**changes, "pseudonym": changes["pseudonym"].strip()}
+    supabase_client().table("admin_user_notes").upsert(
+        {"account_subject": subject, **changes}, on_conflict="account_subject", returning="minimal",
+    ).execute()
+    return account_response(200, {"changes": changes})
 
 
 def admin_save_user_role(payload: dict, claims: dict) -> dict:

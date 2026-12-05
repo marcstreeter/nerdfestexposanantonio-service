@@ -15,6 +15,7 @@ the Lambda. Open your project from the [Supabase dashboard](https://supabase.com
 | [volunteer_accounts.sql](sql/volunteer_accounts.sql) | Enable account-linked volunteer profiles and registrations. |
 | [volunteer_signup_details.sql](sql/volunteer_signup_details.sql) | Add shared contact details and enable editing the latest account signup. |
 | [volunteer_admin.sql](sql/volunteer_admin.sql) | Add the private volunteer review queue and admin notes. Apply after the account and notification scripts. |
+| [admin_user_notes.sql](sql/admin_user_notes.sql) | Enable internal pseudonyms and notes for the Admin Users directory. |
 | [event_alerts.sql](sql/event_alerts.sql) | Apply before enabling event alert opt-ins. |
 
 _Still finding a good place for documenting this_
