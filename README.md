@@ -79,3 +79,32 @@ curl "https://bivqb6ix45.execute-api.us-west-2.amazonaws.com/nerdfest-satx-rsvp"
 ```
 
 Call the lambda service from the `requests.rest` from within PyCharm
+
+## Volunteer accounts
+
+1. Run `mise run cognito:setup` or `mise run general:setup`. Register the site's shared callback URL for sign-in and sign-out. Use `https://nerdfestexpo.com/callback` in production and `http://localhost:3000/callback` for local development. Include the site's base path if it is deployed under one.
+2. Apply any remaining [Supabase migrations](README.db.md).
+3. Add the printed `PUBLIC_COGNITO_ISSUER` and `PUBLIC_COGNITO_CLIENT_ID` as GitHub Actions variables in the [service](https://github.com/marcstreeter/nerdfestexposanantonio-service/settings/variables/actions) and [site](https://github.com/marcstreeter/nerdfestexposanantonio/settings/variables/actions) repos. For a local Astro build, set them in the site's `.env`. Keep the issuer stable because profiles and signups are keyed by the Cognito subject.
+4. In [API Gateway](https://console.aws.amazon.com/apigateway/main/apis), confirm CORS allows the site origin, `POST`, and the `Authorization` and `Content-Type` headers. Deploy the [Lambda](.github/workflows/deploy.yml) before the [site](https://github.com/marcstreeter/nerdfestexposanantonio/actions).
+5. Create a test account, submit the volunteer form, and verify the registration appears under **My Volunteer Signups** after signing out and back in.
+
+Cognito email verification is available for native signups. If a social provider omits email, the site collects it before accepting a volunteer registration. See the [social sign-in guide](README.initialized.md) to add Google or Facebook.
+
+## Setup tasks
+
+Start with the [three-step setup guide](README.initialized.md). Run these from the service repo. Setup previews configured values with only their first three characters. Press Enter to skip or type `u` to update.
+
+| Task | What it configures |
+| --- | --- |
+| `mise run general:login` | Offer AWS, Google Cloud, and Supabase CLI sign-in |
+| `mise run general:setup` | Cognito with optional Supabase, Google, and Facebook setup |
+| `mise run supabase:setup` | Select or create a project and save its Lambda connection settings |
+| `mise run cognito:setup` | Create the volunteer user pool, hosted domain, and public app client |
+| `mise run google:setup` | Guide Google OAuth setup and enable it in Cognito |
+| `mise run facebook:setup` | Walk through Meta app setup and enable Facebook in Cognito |
+
+Selected steps check their CLI login. If a check fails, sign in from another terminal, then choose **Retry**, **Skip**, or **Quit**. Skipped steps make no login checks.
+
+- AWS uses `mise run aws:login -- --region <region>`.
+- Supabase uses `mise run supabase:login`.
+- Google Cloud uses `mise run google:login`.

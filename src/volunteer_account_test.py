@@ -1,0 +1,146 @@
+import json
+import time
+import unittest
+from unittest.mock import patch
+
+import httpx
+import jwt
+from cryptography.hazmat.primitives.asymmetric import rsa
+from postgrest import SyncPostgrestClient
+
+from src import main
+
+
+class VolunteerAccountTests(unittest.TestCase):
+    visitor = "e297ef37-8840-4b9e-9bbb-9be105feca2e"
+
+    def setUp(self):
+        self.requests = []
+        self.rsvp_rows = []
+        self.alert_rows = []
+        self.profile_rows = {}
+        self.client = SyncPostgrestClient("https://supabase.example.test")
+        self.client.session.close()
+        self.client.session = httpx.Client(
+            base_url="https://supabase.example.test",
+            transport=httpx.MockTransport(self.respond),
+        )
+        self.addCleanup(self.client.session.close)
+        dependency = patch.object(main, "supabase_client", return_value=self.client)
+        self.get_client = dependency.start()
+        self.addCleanup(dependency.stop)
+
+    def respond(self, request):
+        self.requests.append(request)
+        if request.url.path == "/volunteer_profiles":
+            if request.method == "GET":
+                key = request.url.params["account_sub"].removeprefix("eq.")
+                email = self.profile_rows.get(key)
+                return httpx.Response(200, json=[{"email": email}] if email else [])
+            profile = json.loads(request.content)
+            self.profile_rows.setdefault(profile["account_sub"], profile["email"])
+            return httpx.Response(201)
+        if request.method == "GET":
+            rows = self.rsvp_rows if request.url.path == "/rsvp" else self.alert_rows
+            return httpx.Response(200, json=rows)
+        return httpx.Response(201)
+
+    def subscribe(self, **changes):
+        request = {
+            "action": "event-alert-subscribe",
+            "browser_uuid": self.visitor,
+            "event_id": "2026-nerd-culture-trivia",
+            "channel": "email",
+            **changes,
+        }
+        response = main.lambda_handler({"body": json.dumps(request)}, None)
+        return response["statusCode"], json.loads(response["body"])
+
+    def test_account_volunteer_signups_use_only_the_verified_subject(self):
+        issuer = "https://cognito-idp.us-west-2.amazonaws.com/us-west-2_test"
+        client_id = "volunteer-client"
+        other_account = "784e24a7-7977-45a4-aebe-8240704563d5"
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        jwk = jwt.PyJWK.from_json(jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key()))
+        now = int(time.time())
+        claims = {
+            "iss": issuer,
+            "client_id": client_id,
+            "sub": self.visitor,
+            "token_use": "access",
+            "iat": now,
+            "exp": now + 60,
+        }
+
+        def call(payload, **token_changes):
+            token = jwt.encode({**claims, **token_changes}, private_key, algorithm="RS256")
+            return main.lambda_handler(
+                {"body": json.dumps(payload), "headers": {"Authorization": f"Bearer {token}"}},
+                None,
+            )
+
+        signup = {
+            "action": "account-volunteer-submit",
+            "rsvp_name": "Example volunteer",
+            "rsvp_contact": {"email": "visitor@example.test"},
+            "rsvp_interests": ["volunteer-setup"],
+            "rsvp_whoami": {"uuid": other_account},
+            "volunteer_account_sub": other_account,
+            "volunteer_submission_id": other_account,
+        }
+        listing = {"action": "account-volunteer-list", "volunteer_account_sub": other_account}
+        with (
+            patch.dict("os.environ", {"COGNITO_ISSUER": issuer, "COGNITO_CLIENT_ID": client_id}),
+            patch.object(main, "cognito_keys") as keys,
+        ):
+            keys.return_value.get_signing_key_from_jwt.return_value = jwk
+            for invalid in (
+                {"token_use": "id"},
+                {"client_id": "different-client"},
+                {"exp": now - 1},
+                {"iss": "https://different-issuer.example"},
+            ):
+                with self.subTest(invalid=invalid):
+                    self.assertEqual(call(listing, **invalid)["statusCode"], 401)
+                    self.assertEqual(call(signup, **invalid)["statusCode"], 401)
+            self.assertEqual(main.lambda_handler(listing, None)["statusCode"], 401)
+            self.get_client.assert_not_called()
+
+            self.assertEqual(call(signup)["statusCode"], 409)
+            profile = {"action": "account-volunteer-profile"}
+            self.assertEqual(json.loads(call(profile)["body"]), {"email": None})
+            provider_token = jwt.encode(
+                {**claims, "token_use": "id", "aud": client_id, "email": "social@example.test"},
+                private_key, algorithm="RS256",
+            )
+            with_provider = {**profile, "id_token": provider_token}
+            self.assertEqual(call(with_provider, sub=other_account)["statusCode"], 401)
+            self.assertEqual(json.loads(call(with_provider)["body"]), {"email": "social@example.test"})
+            self.assertEqual(json.loads(call(profile)["body"]), {"email": "social@example.test"})
+            self.assertEqual(call({**profile, "email": "invalid"}, sub=other_account)["statusCode"], 400)
+            self.assertEqual(
+                json.loads(call({**profile, "email": "manual@example.test"}, sub=other_account)["body"]),
+                {"email": "manual@example.test"},
+            )
+            self.assertEqual(call(signup)["statusCode"], 200)
+            write = self.requests[-1]
+            entry = json.loads(write.content)
+            self.assertEqual(entry["volunteer_account_sub"], self.visitor)
+            self.assertEqual(entry["volunteer_account_request_id"], other_account)
+            self.assertEqual(entry["whoami"], {})
+            self.assertEqual(entry["contact"]["signup_type"], "volunteer")
+            self.assertEqual(
+                write.url.params["on_conflict"],
+                "volunteer_account_sub,volunteer_account_request_id",
+            )
+            self.assertIn("resolution=ignore-duplicates", write.headers["prefer"])
+
+            self.rsvp_rows = [{"id": 4, "created_at": "2026-12-03T12:00:00Z", "interests": ["volunteer-setup"]}]
+            response = call(listing)
+            self.assertEqual(json.loads(response["body"]), {"signups": self.rsvp_rows})
+            self.assertEqual(response["headers"]["Cache-Control"], "no-store")
+            self.assertEqual(self.requests[-1].url.params["select"], "id,created_at,interests")
+            self.assertEqual(self.requests[-1].url.params["volunteer_account_sub"], f"eq.{self.visitor}")
+            self.rsvp_rows = []
+            self.assertEqual(json.loads(call(listing, sub=other_account)["body"]), {"signups": []})
+            self.assertEqual(self.requests[-1].url.params["volunteer_account_sub"], f"eq.{other_account}")

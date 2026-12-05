@@ -61,7 +61,7 @@ jobs:
           zip -g ../lambda.zip main.py && \
           cd ..
 
-      - name: Update Lambda Environment Variables with Supabase Secrets
+      - name: Update Lambda environment variables
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -69,11 +69,15 @@ jobs:
           AWS_LAMBDA_REGION: ${{ secrets.AWS_LAMBDA_REGION }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          COGNITO_ISSUER: ${{ vars.PUBLIC_COGNITO_ISSUER }}
+          COGNITO_CLIENT_ID: ${{ vars.PUBLIC_COGNITO_CLIENT_ID }}
         run: |
+          lambda_env=$(jq -cn '{Variables: {SUPABASE_URL: env.SUPABASE_URL, SUPABASE_KEY: env.SUPABASE_KEY, COGNITO_ISSUER: env.COGNITO_ISSUER, COGNITO_CLIENT_ID: env.COGNITO_CLIENT_ID} | with_entries(select(.value != ""))}')
           aws lambda update-function-configuration \
             --function-name $AWS_LAMBDA_FUNCTION_NAME \
-            --environment "Variables={SUPABASE_URL=$SUPABASE_URL,SUPABASE_KEY=$SUPABASE_KEY}" \
-            --region $AWS_LAMBDA_REGION
+            --environment "$lambda_env" \
+            --region "$AWS_LAMBDA_REGION" --query LastUpdateStatus --output text
+          aws lambda wait function-updated --function-name "$AWS_LAMBDA_FUNCTION_NAME" --region "$AWS_LAMBDA_REGION"
 
       - name: Deploy to AWS Lambda
         env:

@@ -1,4 +1,20 @@
-# Database Interactions
+# Supabase schema
+
+Use the [initialization guide](README.initialized.md) to select a Supabase project and save its URL and server key to the service’s `.env`. The setup tasks leave schema changes to the steps below.
+
+## Apply migrations
+
+In the project’s SQL Editor, apply the relevant files in order before deploying
+the Lambda. Open your project from the [Supabase dashboard](https://supabase.com/dashboard/projects).
+
+| File | When to apply |
+| --- | --- |
+| [rsvp.sql](sql/rsvp.sql) | Start here for a new database. |
+| [rsvp_privacy.sql](sql/rsvp_privacy.sql) | Apply to older databases so `whoami` can contain only a browser UUID or be empty. |
+| [volunteer_notifications.sql](sql/volunteer_notifications.sql) | Enable retry deduplication for volunteer submissions. |
+| [volunteer_accounts.sql](sql/volunteer_accounts.sql) | Enable account-linked volunteer profiles and registrations. |
+| [event_alerts.sql](sql/event_alerts.sql) | Apply before enabling event alert opt-ins. |
+
 _Still finding a good place for documenting this_
 
 Much of the work that this service provides is database entries into remote database (supabase in this case).

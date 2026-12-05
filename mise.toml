@@ -1,0 +1,47 @@
+[env]
+_.file = ".env"
+
+[tasks."aws:login"]
+description = "Sign in to AWS CLI"
+run = 'AWS_DEFAULT_REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-${COGNITO_REGION:-us-west-2}}}" aws login'
+
+[tasks."google:login"]
+description = "Sign in to Google Cloud CLI"
+run = "gcloud auth login"
+
+[tasks."supabase:login"]
+description = "Sign in to Supabase CLI"
+run = "npx --yes supabase@3.5.0 login"
+
+[tasks."general:login"]
+description = "Sign in to AWS, Google Cloud, or Supabase as needed"
+run = "python3 scripts/configure-social-login.py --login"
+
+[tasks."general:setup"]
+description = "Configure Supabase, Cognito, and optional Google and Facebook sign-in"
+run = "python3 scripts/configure-social-login.py --general"
+
+[tasks."supabase:setup"]
+description = "Select a hosted Supabase project and save its server credentials"
+run = "python3 scripts/configure-social-login.py --supabase"
+
+[tasks."cognito:setup"]
+description = "Create the volunteer Cognito Lite pool, hosted domain, and public app client"
+run = "python3 scripts/configure-social-login.py --bootstrap"
+
+[tasks."google:setup"]
+description = "Guide Google OAuth setup and enable Google sign-in in Cognito"
+run = "python3 scripts/configure-social-login.py --provider Google --from-env"
+
+[tasks."facebook:setup"]
+description = "Walk through Meta app setup and enable Facebook Login in Cognito"
+run = "python3 scripts/configure-social-login.py --provider Facebook --from-env --facebook-guide"
+
+[tasks.supabase]
+run = "npx --yes supabase@3.5.0"
+
+[tools]
+node = "26.13.1"
+python = "3.12"
+awscli = "2.39.6"
+gcloud = "529.0.0"
