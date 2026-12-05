@@ -59,6 +59,7 @@ class VolunteerAccountTests(unittest.TestCase):
     def test_account_volunteer_signups_use_only_the_verified_subject(self):
         issuer = "https://cognito-idp.us-west-2.amazonaws.com/us-west-2_test"
         client_id = "volunteer-client"
+        self.visitor = "6f3dd813-8661-70a9-9c75-5474d93a12e9"
         other_account = "784e24a7-7977-45a4-aebe-8240704563d5"
         private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         jwk = jwt.PyJWK.from_json(jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key()))
@@ -96,6 +97,7 @@ class VolunteerAccountTests(unittest.TestCase):
             keys.return_value.get_signing_key_from_jwt.return_value = jwk
             for invalid in (
                 {"token_use": "id"},
+                {"sub": "not-a-uuid"},
                 {"client_id": "different-client"},
                 {"exp": now - 1},
                 {"iss": "https://different-issuer.example"},

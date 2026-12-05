@@ -241,10 +241,7 @@ def volunteer_account_sub(event: dict) -> str:
     if scheme.lower() != "bearer":
         raise jwt.InvalidTokenError("Bearer token required")
     claims = volunteer_claims(token, "access")
-    subject = parse_reservation_id(claims["sub"])
-    if not subject:
-        raise jwt.InvalidTokenError("Invalid Cognito subject")
-    return subject
+    return claims["sub"]
 
 
 def volunteer_claims(token: object, token_use: str) -> dict:
@@ -267,6 +264,10 @@ def volunteer_claims(token: object, token_use: str) -> dict:
         not id_token and claims.get("client_id") != client_id
     ):
         raise jwt.InvalidTokenError("Unexpected Cognito token")
+    try:
+        claims["sub"] = str(uuid.UUID(claims["sub"]))
+    except (ValueError, TypeError, AttributeError):
+        raise jwt.InvalidTokenError("Invalid Cognito subject") from None
     return claims
 
 
@@ -281,7 +282,7 @@ def volunteer_profile_email(client: Client, subject: str, payload: dict, action:
     email = payload.get("email")
     if email is None and payload.get("id_token"):
         claims = volunteer_claims(payload["id_token"], "id")
-        if parse_reservation_id(claims["sub"]) != subject:
+        if claims["sub"] != subject:
             raise jwt.InvalidTokenError("Unexpected profile subject")
         email = claims.get("email")
     if not isinstance(email, str) or not email.strip() or len(email) > 254 or not valid_signup_email(email):
