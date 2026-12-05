@@ -49,3 +49,7 @@ node = "26.13.1"
 python = "3.12"
 awscli = "2.39.6"
 gcloud = "529.0.0"
+
+[tasks."admin:grant"]
+description = "Grant volunteer admin access to one or more verified Cognito emails"
+run = "python3 scripts/configure-social-login.py --grant-admin"

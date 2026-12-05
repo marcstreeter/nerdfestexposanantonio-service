@@ -130,3 +130,27 @@ hosted domain, and provider registrations. It removes matching Cognito variables
 from both GitHub repos and clears the pool and client IDs in `.env`. The Supabase
 project and credentials, Google and Meta apps, and deployed site and Lambda are
 retained. Redeploy the site and service after provisioning a replacement pool.
+
+## Volunteer administration
+
+Apply [the volunteer admin migration](sql/volunteer_admin.sql) in Supabase after
+the account and notification migrations. Deploy the Lambda and site with their
+existing Cognito configuration.
+
+From this service repository, use the configured `COGNITO_USER_POOL_ID` and
+AWS CLI credentials to grant access:
+
+```sh
+mise run admin:grant -- organizer@example.com another@example.com
+```
+
+Each organizer must first sign in through their chosen provider. Use the exact
+email stored on their enabled Cognito account. The task checks that the email
+is verified and maps to one account, then grants that account membership in the
+`admin` group. Organizers sign out and back in to pick up the group in their
+tokens. The navigation then shows **Volunteer Admin**. Removing membership in
+Cognito takes effect as new tokens are issued or existing access tokens expire.
+
+Use the email and phone links in the queue to contact each volunteer directly.
+Verification, contact, admission, and notes are saved per signup and visible
+to organizers with admin access.
