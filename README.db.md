@@ -14,6 +14,7 @@ the Lambda. Open your project from the [Supabase dashboard](https://supabase.com
 | [volunteer_notifications.sql](sql/volunteer_notifications.sql) | Enable retry deduplication for volunteer submissions. |
 | [volunteer_accounts.sql](sql/volunteer_accounts.sql) | Enable account-linked volunteer profiles and registrations. |
 | [volunteer_signup_details.sql](sql/volunteer_signup_details.sql) | Add shared contact details and enable editing the latest account signup. |
+| [volunteer_admin.sql](sql/volunteer_admin.sql) | Add the private volunteer review queue and admin notes. Apply after the account and notification scripts. |
 | [event_alerts.sql](sql/event_alerts.sql) | Apply before enabling event alert opt-ins. |
 
 _Still finding a good place for documenting this_

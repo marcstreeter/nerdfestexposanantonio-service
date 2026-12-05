@@ -984,6 +984,37 @@ def general_setup():
 
 
 
+def grant_volunteer_admin(pool_id, emails):
+    if not re.fullmatch(r"[a-z0-9-]+_[A-Za-z0-9]+", pool_id):
+        raise ValueError("Set COGNITO_USER_POOL_ID in .env to the volunteer user pool ID.")
+
+    region = pool_id.split("_", 1)[0]
+    pool_args = ("--user-pool-id", pool_id)
+    accounts = {}
+    for email in dict.fromkeys(emails):
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+            raise ValueError(f"Invalid email address: {email}")
+        matches = aws(region, "list-users", *pool_args, "--filter",
+                      f"email = {json.dumps(email, ensure_ascii=False)}")["Users"]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one Cognito account for {email}. Check the stored email and sign-in provider.")
+        username = matches[0]["Username"]
+        account = aws(region, "admin-get-user", *pool_args, "--username", username)
+        attributes = {item["Name"]: item["Value"] for item in account["UserAttributes"]}
+        if not account["Enabled"] or attributes.get("email") != email or attributes.get("email_verified") != "true":
+            raise ValueError(f"{email} must belong to an enabled Cognito account with a verified email.")
+        accounts[email] = account["Username"]
+
+    groups = aws(region, "list-groups", *pool_args)["Groups"]
+    if not any(group["GroupName"] == "admin" for group in groups):
+        aws(region, "create-group", *pool_args, "--group-name", "admin",
+            "--description", "Review Nerd Fest volunteer signups")
+    for email, username in accounts.items():
+        aws(region, "admin-add-user-to-group", *pool_args, "--group-name", "admin", "--username", username)
+        print(f"Granted volunteer admin access to {email}.")
+    print("Sign out of the site and sign back in to refresh group membership.")
+
+
 def main(argv=None, *, in_general_setup=False):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pool-id")
@@ -995,10 +1026,16 @@ def main(argv=None, *, in_general_setup=False):
     setup.add_argument("--login", action="store_true", help="Offer sign-in for each cloud CLI.")
     setup.add_argument("--general", action="store_true", help="Configure the event’s cloud services and print deployment next steps.")
     setup.add_argument("--teardown", action="store_true", help="Archive Supabase and remove volunteer sign-in resources.")
+    setup.add_argument("--grant-admin", nargs="*", metavar="EMAIL", help="Grant volunteer admin access by email.")
     parser.add_argument("--provider", choices=["Google", "Facebook"])
     parser.add_argument("--facebook-api-version", metavar="vX.Y")
     parser.add_argument("--facebook-guide", action="store_true", help="Walk through the Meta dashboard.")
     args = parser.parse_args(argv)
+    if args.grant_admin is not None:
+        if not args.grant_admin:
+            parser.error("Provide at least one email to --grant-admin.")
+        pool_id = args.pool_id or os.getenv("COGNITO_USER_POOL_ID", "").strip()
+        return grant_volunteer_admin(pool_id, args.grant_admin)
     if args.teardown:
         return general_teardown()
     if args.login:

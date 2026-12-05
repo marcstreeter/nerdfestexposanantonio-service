@@ -47,7 +47,7 @@ class VolunteerAccountTests(unittest.TestCase):
                     "volunteer_submission_id": entry["volunteer_submission_id"],
                     "volunteer_notification": entry["volunteer_notification"],
                 }])
-            rows = self.rsvp_rows if request.url.path == "/rsvp" else self.alert_rows
+            rows = self.rsvp_rows if request.url.path in ("/rsvp", "/admin_volunteer_signups") else self.alert_rows
             return httpx.Response(200, json=rows)
         return httpx.Response(201)
 
@@ -61,6 +61,41 @@ class VolunteerAccountTests(unittest.TestCase):
         }
         response = main.lambda_handler({"body": json.dumps(request)}, None)
         return response["statusCode"], json.loads(response["body"])
+
+    def test_admin_review_requires_group_and_only_writes_review_fields(self):
+        signup = {"id": 42, "verified": False, "notes": ""}
+        changes = {"verified": True, "notes": "Confirmed by phone."}
+
+        def call(action, **fields):
+            return main.lambda_handler({"body": json.dumps({
+                "action": f"admin-volunteer-{action}", **fields,
+            })}, None)
+
+        for action in ("access", "list", "save"):
+            with self.subTest(action=action):
+                self.assertEqual(call(action)["statusCode"], 401)
+                with patch.object(main, "volunteer_account_claims", return_value={"cognito:groups": ["volunteer"]}):
+                    self.assertEqual(call(action, groups=["admin"])["statusCode"], 403)
+        self.get_client.assert_not_called()
+
+        with patch.object(main, "volunteer_account_claims", return_value={"cognito:groups": ["admin"]}):
+            self.rsvp_rows = [signup]
+            response = call("list", before=43)
+            self.assertEqual(response["statusCode"], 200)
+            self.assertEqual(response["headers"]["Cache-Control"], "no-store")
+            self.assertEqual(json.loads(response["body"]), {"signups": [signup], "next": None})
+            request = self.requests[-1]
+            self.assertEqual(request.url.path, "/admin_volunteer_signups")
+            self.assertEqual(request.url.params["id"], "lt.43")
+            self.assertEqual(request.url.params["limit"], "26")
+
+            self.assertEqual(call("save", id=42, changes={"contact": {}})["statusCode"], 400)
+            with patch.object(self.client, "rpc") as rpc:
+                rpc.return_value.execute.return_value.data = True
+                self.assertEqual(call("save", id=42, changes=changes)["statusCode"], 200)
+                rpc.assert_called_once_with("save_volunteer_review", {"target_id": 42, "changes": changes})
+                rpc.return_value.execute.return_value.data = False
+                self.assertEqual(call("save", id=99, changes=changes)["statusCode"], 404)
 
     def test_account_volunteer_signups_use_only_the_verified_subject(self):
         issuer = "https://cognito-idp.us-west-2.amazonaws.com/us-west-2_test"

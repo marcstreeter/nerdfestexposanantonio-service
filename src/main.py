@@ -67,6 +67,9 @@ def lambda_handler(event, context):
         return {"statusCode": status, "body": json.dumps(result)}
 
     action = payload.get("action")
+    if action in ("admin-volunteer-access", "admin-volunteer-list", "admin-volunteer-save"):
+        return admin_volunteer(event, payload, action)
+
     account_sub = None
     details_actions = ("account-volunteer-details", "account-volunteer-save-profile", "account-volunteer-save-signup")
     if action in ("account-volunteer-submit", "account-volunteer-list", "account-volunteer-profile", *details_actions):
@@ -253,6 +256,65 @@ def account_response(status: int, body: dict) -> dict:
     }
 
 
+def account_groups(claims: dict) -> set[str]:
+    groups = claims.get("cognito:groups")
+    return {group.lower() for group in groups if isinstance(group, str)} if isinstance(groups, list) else set()
+
+
+def valid_signup_id(value: object) -> bool:
+    return type(value) is int and 0 < value <= 2**63 - 1
+
+
+def admin_volunteer(event: dict, payload: dict, action: str) -> dict:
+    try:
+        claims = volunteer_account_claims(event)
+    except (jwt.PyJWKClientConnectionError, OSError, ValueError):
+        return account_response(503, {"error": "unavailable"})
+    except (jwt.InvalidTokenError, jwt.PyJWKClientError):
+        return account_response(401, {"error": "unauthorized"})
+
+    if "admin" not in account_groups(claims):
+        return account_response(403, {"error": "forbidden"})
+    if action == "admin-volunteer-access":
+        return account_response(200, {"allowed": True})
+
+    try:
+        if action == "admin-volunteer-list":
+            cursor = payload.get("before")
+            if cursor is not None and not valid_signup_id(cursor):
+                return account_response(400, {"error": "invalid_cursor"})
+            page_size = 25
+            query = supabase_client().table("admin_volunteer_signups").select("*")
+            if cursor is not None:
+                query = query.lt("id", cursor)
+            rows = query.order("id", desc=True).limit(page_size + 1).execute().data
+            return account_response(200, {
+                "signups": rows[:page_size],
+                "next": rows[page_size - 1]["id"] if len(rows) > page_size else None,
+            })
+
+        signup_id = payload.get("id")
+        changes = payload.get("changes")
+        if not valid_signup_id(signup_id) or not isinstance(changes, dict) or not changes:
+            return account_response(400, {"error": "invalid_review"})
+        for key, value in changes.items():
+            if key in ("verified", "contacted", "admitted") and type(value) is bool:
+                continue
+            if key == "notes" and isinstance(value, str) and len(value) <= 4000:
+                continue
+            return account_response(400, {"error": "invalid_review"})
+
+        saved = supabase_client().rpc("save_volunteer_review", {
+            "target_id": signup_id, "changes": changes,
+        }).execute().data
+        if not saved:
+            return account_response(404, {"error": "signup_not_found"})
+        return account_response(200, {"saved": True})
+    except Exception:
+        logger.error("Volunteer admin data could not be loaded or saved")
+        return account_response(503, {"error": "unavailable"})
+
+
 @lru_cache(maxsize=1)
 def cognito_keys(issuer: str) -> jwt.PyJWKClient:
     return jwt.PyJWKClient(f"{issuer}/.well-known/jwks.json", timeout=3)
@@ -383,8 +445,7 @@ def volunteer_details(subject: str, payload: dict, action: str, access_claims: d
         name = {"first": signup.get("name")}
     if not isinstance(name, dict):
         name = {}
-    groups = access_claims.get("cognito:groups", [])
-    groups = {group.lower() for group in groups if isinstance(group, str)} if isinstance(groups, list) else set()
+    groups = account_groups(access_claims)
     details["account_type"] = (
         "admin" if "admin" in groups else
         "volunteer" if "volunteer" in groups or signup else
