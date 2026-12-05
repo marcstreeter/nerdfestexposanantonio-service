@@ -1,7 +1,7 @@
 import json
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
 import jwt
@@ -66,8 +66,64 @@ class VolunteerAccountTests(unittest.TestCase):
         volunteer = main.account_permissions({"cognito:groups": ["volunteer"]})
         admin = main.account_permissions({"cognito:groups": ["admin"]})
         self.assertIn(main.OWN_VOLUNTEER_SIGNUP, volunteer)
-        self.assertEqual(admin - volunteer, {main.VIEW_VOLUNTEER_SIGNUPS, main.EDIT_VOLUNTEER_REVIEWS})
+        self.assertEqual(admin - volunteer, {main.VIEW_VOLUNTEER_SIGNUPS, main.EDIT_VOLUNTEER_REVIEWS, main.VIEW_USERS, main.EDIT_USER_ROLES})
         self.assertTrue(volunteer < admin)
+
+    def test_directory_distinguishes_signup_from_assigned_role(self):
+        client = Mock()
+        subject = self.visitor
+        attributes = [{"Name": "sub", "Value": subject}, {"Name": "email", "Value": "person@example.test"}]
+        client.list_users.return_value = {
+            "Users": [
+                {"Username": "signed-in", "Enabled": True, "UserStatus": "CONFIRMED", "Attributes": attributes},
+                {"Username": "pending", "Enabled": True, "UserStatus": "UNCONFIRMED", "Attributes": []},
+            ],
+            "PaginationToken": "next-page",
+        }
+        self.rsvp_rows = [{"volunteer_account_sub": subject}]
+        with (
+            patch.object(main, "user_directory", return_value=(client, "test-pool")),
+            patch.object(main, "user_groups", return_value=set()),
+        ):
+            response = main.admin_users({}, {"sub": subject, "cognito:groups": ["admin"]})
+        body = json.loads(response["body"])
+        self.assertEqual(len(body["users"]), 1)
+        self.assertEqual(body["users"][0]["role"], "attendee")
+        self.assertTrue(body["users"][0]["volunteered"])
+        self.assertTrue(body["users"][0]["current_user"])
+        self.assertEqual(body["next"], "next-page")
+        self.assertTrue(body["can_edit"])
+
+    def test_change_role_preserves_other_groups_and_blocks_self_demotion(self):
+        client = Mock()
+        actor = {"sub": self.visitor, "username": "admin-user"}
+        subject = "784e24a7-7977-45a4-aebe-8240704563d5"
+        client.admin_get_user.return_value = {
+            "Username": "provider-user", "Enabled": True,
+            "UserAttributes": [{"Name": "sub", "Value": subject}, {"Name": "email_verified", "Value": "true"}],
+        }
+        with (
+            patch.object(main, "user_directory", return_value=(client, "test-pool")),
+            patch.object(main, "user_groups", side_effect=[{"admin"}, {"admin", "Google"}]),
+        ):
+            response = main.admin_save_user_role({"username": "provider-user", "role": "volunteer"}, actor)
+        self.assertEqual(response["statusCode"], 200)
+        client.admin_add_user_to_group.assert_called_once_with(
+            UserPoolId="test-pool", Username="provider-user", GroupName="volunteer",
+        )
+        client.admin_remove_user_from_group.assert_called_once_with(
+            UserPoolId="test-pool", Username="provider-user", GroupName="admin",
+        )
+
+        client.reset_mock()
+        client.admin_get_user.return_value["UserAttributes"] = [{"Name": "sub", "Value": actor["sub"]}]
+        with (
+            patch.object(main, "user_directory", return_value=(client, "test-pool")),
+            patch.object(main, "user_groups", return_value={"admin"}),
+        ):
+            response = main.admin_save_user_role({"username": "admin-user", "role": "attendee"}, actor)
+        self.assertEqual(response["statusCode"], 409)
+        client.admin_remove_user_from_group.assert_not_called()
 
     def test_admin_review_requires_group_and_only_writes_review_fields(self):
         signup = {"id": 42, "verified": False, "notes": ""}
@@ -78,7 +134,7 @@ class VolunteerAccountTests(unittest.TestCase):
                 "action": f"admin-volunteer-{action}", **fields,
             })}, None)
 
-        for action in ("access", "list", "save"):
+        for action in ("access", "list", "save", "users", "user-role"):
             with self.subTest(action=action):
                 self.assertEqual(call(action)["statusCode"], 401)
                 with patch.object(main, "volunteer_account_claims", return_value={"cognito:groups": ["volunteer"]}):

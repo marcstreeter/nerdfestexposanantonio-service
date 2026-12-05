@@ -155,3 +155,21 @@ Cognito takes effect as new tokens are issued or existing access tokens expire.
 Use the email and phone links in the queue to contact each volunteer directly.
 Verification, contact, admission, and notes are saved per signup and visible
 to organizers with admin access.
+
+### Admin user directory
+
+The Users page reads confirmed and federated accounts from the Cognito pool
+configured by `COGNITO_ISSUER`. It shows the effective group label and whether
+the user has an account-linked volunteer signup. An Attendee has neither the
+`admin` nor the `volunteer` group. The directory preserves other Cognito groups
+when changing a role, and the current administrator's role is read-only.
+
+Before deploying the directory, grant the Lambda execution role the following
+actions scoped to the volunteer user pool ARN. See the
+[Cognito service authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_cognito-idp.html).
+
+- `cognito-idp:ListUsers`, `cognito-idp:AdminListGroupsForUser`, and `cognito-idp:AdminGetUser`
+- `cognito-idp:AdminAddUserToGroup`, `cognito-idp:AdminRemoveUserFromGroup`, and `cognito-idp:CreateGroup`
+
+Role changes appear in newly issued access tokens. Users can sign out and back
+in to refresh their permissions.
