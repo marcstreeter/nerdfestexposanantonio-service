@@ -97,9 +97,10 @@ Start with the [three-step setup guide](README.initialized.md). Run these from t
 | Task | What it configures |
 | --- | --- |
 | `mise run general:login` | Offer AWS, Google Cloud, and Supabase CLI sign-in |
-| `mise run general:setup` | Cognito with optional Supabase, Google, and Facebook setup |
+| `mise run general:setup` | Cognito with optional Supabase, Google, Facebook, and deployment |
+| `mise run general:teardown` | Archive the Supabase schema and remove volunteer sign-in resources |
 | `mise run supabase:setup` | Select or create a project and save its Lambda connection settings |
-| `mise run cognito:setup` | Create the volunteer user pool, hosted domain, and public app client |
+| `mise run cognito:setup` | Create the Cognito Essentials pool, managed login domain, and public app client |
 | `mise run google:setup` | Guide Google OAuth setup and enable it in Cognito |
 | `mise run facebook:setup` | Walk through Meta app setup and enable Facebook in Cognito |
 
@@ -108,3 +109,24 @@ Selected steps check their CLI login. If a check fails, sign in from another ter
 - AWS uses `mise run aws:login -- --region <region>`.
 - Supabase uses `mise run supabase:login`.
 - Google Cloud uses `mise run google:login`.
+
+New pools use managed login with the Review B skyline in both color modes.
+Existing pool tiers, active login versions, and custom background images are preserved.
+
+### Tear down volunteer sign-in
+
+Run `mise run general:teardown` from the service repo with AWS, Supabase, and
+GitHub CLI access. Review the targets and enter the Supabase project ref to
+confirm. Use this only for a dedicated event database because the task archives
+the entire `public` schema. It adds a UTC RFC 3339 timestamp with whole-second
+precision, for example `"public_archived_2026-12-05T22:15:30Z"`. Quote the schema
+name in SQL. The task blocks writes to archived tables and creates an empty
+`public` schema for the next setup. A retry can reuse the existing archive.
+If the timestamped name already exists, the rename fails and preserves both
+schemas.
+
+The task permanently deletes the Cognito pool and its user accounts, app clients,
+hosted domain, and provider registrations. It removes matching Cognito variables
+from both GitHub repos and clears the pool and client IDs in `.env`. The Supabase
+project and credentials, Google and Meta apps, and deployed site and Lambda are
+retained. Redeploy the site and service after provisioning a replacement pool.

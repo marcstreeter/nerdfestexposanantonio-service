@@ -21,12 +21,16 @@ run = "python3 scripts/configure-social-login.py --login"
 description = "Configure Supabase, Cognito, and optional Google and Facebook sign-in"
 run = "python3 scripts/configure-social-login.py --general"
 
+[tasks."general:teardown"]
+description = "Archive the Supabase schema and remove volunteer sign-in resources"
+run = "python3 scripts/configure-social-login.py --teardown"
+
 [tasks."supabase:setup"]
 description = "Select a hosted Supabase project and save its server credentials"
 run = "python3 scripts/configure-social-login.py --supabase"
 
 [tasks."cognito:setup"]
-description = "Create the volunteer Cognito Lite pool, hosted domain, and public app client"
+description = "Create the volunteer Cognito Essentials pool, managed login domain, and public app client"
 run = "python3 scripts/configure-social-login.py --bootstrap"
 
 [tasks."google:setup"]
