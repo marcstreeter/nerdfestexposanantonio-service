@@ -17,6 +17,7 @@ class VolunteerAccountTests(unittest.TestCase):
     def setUp(self):
         self.requests = []
         self.rsvp_rows = []
+        self.note_rows = []
         self.alert_rows = []
         self.profile_rows = {}
         self.client = SyncPostgrestClient("https://supabase.example.test")
@@ -41,6 +42,8 @@ class VolunteerAccountTests(unittest.TestCase):
             self.profile_rows.setdefault(profile["account_sub"], profile["email"])
             return httpx.Response(201)
         if request.method == "GET":
+            if request.url.path == "/admin_user_notes":
+                return httpx.Response(200, json=self.note_rows)
             if request.url.params.get("select") == "volunteer_submission_id,volunteer_notification":
                 entry = json.loads(self.requests[-2].content)
                 return httpx.Response(200, json=[{
@@ -66,7 +69,7 @@ class VolunteerAccountTests(unittest.TestCase):
         volunteer = main.account_permissions({"cognito:groups": ["volunteer"]})
         admin = main.account_permissions({"cognito:groups": ["admin"]})
         self.assertIn(main.OWN_VOLUNTEER_SIGNUP, volunteer)
-        self.assertEqual(admin - volunteer, {main.VIEW_VOLUNTEER_SIGNUPS, main.EDIT_VOLUNTEER_REVIEWS, main.VIEW_USERS, main.EDIT_USER_ROLES})
+        self.assertEqual(admin - volunteer, {main.VIEW_VOLUNTEER_SIGNUPS, main.EDIT_VOLUNTEER_REVIEWS, main.VIEW_USERS, main.EDIT_USER_ROLES, main.EDIT_USER_NOTES})
         self.assertTrue(volunteer < admin)
 
     def test_directory_distinguishes_signup_from_assigned_role(self):
@@ -81,6 +84,7 @@ class VolunteerAccountTests(unittest.TestCase):
             "PaginationToken": "next-page",
         }
         self.rsvp_rows = [{"volunteer_account_sub": subject}]
+        self.note_rows = [{"account_subject": subject, "pseudonym": "Alias", "notes": "Internal"}]
         with (
             patch.object(main, "user_directory", return_value=(client, "test-pool")),
             patch.object(main, "user_groups", return_value=set()),
@@ -93,6 +97,30 @@ class VolunteerAccountTests(unittest.TestCase):
         self.assertTrue(body["users"][0]["current_user"])
         self.assertEqual(body["next"], "next-page")
         self.assertTrue(body["can_edit"])
+        self.assertTrue(body["can_edit_notes"])
+        self.assertEqual(body["users"][0]["pseudonym"], "Alias")
+        self.assertEqual(body["users"][0]["notes"], "Internal")
+
+    def test_user_notes_save_only_changed_fields_for_cognito_subject(self):
+        client = Mock()
+        subject = "federated-account-id"
+        client.admin_get_user.return_value = {
+            "UserAttributes": [{"Name": "sub", "Value": subject}],
+        }
+        with patch.object(main, "user_directory", return_value=(client, "test-pool")):
+            response = main.admin_save_user_notes({
+                "username": "provider-user", "changes": {"pseudonym": "  Alias  "},
+            })
+            self.assertEqual(response["statusCode"], 200)
+            self.assertEqual(json.loads(response["body"]), {"changes": {"pseudonym": "Alias"}})
+            self.assertEqual(main.admin_save_user_notes({
+                "username": "provider-user", "changes": {"role": "admin"},
+            })["statusCode"], 400)
+        self.assertEqual(len(self.requests), 1)
+        write = self.requests[0]
+        self.assertEqual(write.url.path, "/admin_user_notes")
+        self.assertEqual(json.loads(write.content), {"account_subject": subject, "pseudonym": "Alias"})
+        self.assertEqual(write.url.params["on_conflict"], "account_subject")
 
     def test_change_role_preserves_other_groups_and_blocks_self_demotion(self):
         client = Mock()
@@ -134,7 +162,7 @@ class VolunteerAccountTests(unittest.TestCase):
                 "action": f"admin-volunteer-{action}", **fields,
             })}, None)
 
-        for action in ("access", "list", "save", "users", "user-role"):
+        for action in ("access", "list", "save", "users", "user-role", "user-notes"):
             with self.subTest(action=action):
                 self.assertEqual(call(action)["statusCode"], 401)
                 with patch.object(main, "volunteer_account_claims", return_value={"cognito:groups": ["volunteer"]}):
