@@ -3,6 +3,7 @@ import json
 import os
 import re
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
 import jwt
@@ -24,13 +25,17 @@ logger.setLevel(logging.INFO)
 OWN_VOLUNTEER_SIGNUP = "manage_own_volunteer_signup"
 VIEW_VOLUNTEER_SIGNUPS = "view_volunteer_signups"
 EDIT_VOLUNTEER_REVIEWS = "edit_volunteer_reviews"
+VIEW_USERS = "view_users"
+EDIT_USER_ROLES = "edit_user_roles"
+USER_ROLES = ("admin", "volunteer", "attendee")
 GROUP_PERMISSIONS = {
-    "admin": frozenset({VIEW_VOLUNTEER_SIGNUPS, EDIT_VOLUNTEER_REVIEWS}),
+    "admin": frozenset({VIEW_VOLUNTEER_SIGNUPS, EDIT_VOLUNTEER_REVIEWS, VIEW_USERS, EDIT_USER_ROLES}),
 }
 VOLUNTEER_ADMIN_ACTIONS = {
-    "admin-volunteer-access": VIEW_VOLUNTEER_SIGNUPS,
     "admin-volunteer-list": VIEW_VOLUNTEER_SIGNUPS,
     "admin-volunteer-save": EDIT_VOLUNTEER_REVIEWS,
+    "admin-volunteer-users": VIEW_USERS,
+    "admin-volunteer-user-role": EDIT_USER_ROLES,
 }
 
 VOLUNTEER_EMAIL_ADDRESS = "marc.alan.streeter@gmail.com"
@@ -79,7 +84,7 @@ def lambda_handler(event, context):
         return {"statusCode": status, "body": json.dumps(result)}
 
     action = payload.get("action")
-    if isinstance(action, str) and action in VOLUNTEER_ADMIN_ACTIONS:
+    if action == "admin-volunteer-access" or (isinstance(action, str) and action in VOLUNTEER_ADMIN_ACTIONS):
         return admin_volunteer(event, payload, action)
 
     account_sub = None
@@ -296,12 +301,21 @@ def admin_volunteer(event: dict, payload: dict, action: str) -> dict:
     except (jwt.InvalidTokenError, jwt.PyJWKClientError):
         return account_response(401, {"error": "unauthorized"})
 
-    if VOLUNTEER_ADMIN_ACTIONS[action] not in account_permissions(claims):
-        return account_response(403, {"error": "forbidden"})
+    permissions = account_permissions(claims)
     if action == "admin-volunteer-access":
-        return account_response(200, {"allowed": True})
+        volunteers = VIEW_VOLUNTEER_SIGNUPS in permissions
+        users = VIEW_USERS in permissions
+        if not (volunteers or users):
+            return account_response(403, {"error": "forbidden"})
+        return account_response(200, {"allowed": True, "volunteers": volunteers, "users": users})
+    if VOLUNTEER_ADMIN_ACTIONS[action] not in permissions:
+        return account_response(403, {"error": "forbidden"})
 
     try:
+        if action == "admin-volunteer-users":
+            return admin_users(payload, claims)
+        if action == "admin-volunteer-user-role":
+            return admin_save_user_role(payload, claims)
         if action == "admin-volunteer-list":
             cursor = payload.get("before")
             if cursor is not None and not valid_signup_id(cursor):
@@ -336,6 +350,114 @@ def admin_volunteer(event: dict, payload: dict, action: str) -> dict:
     except Exception:
         logger.error("Volunteer admin data could not be loaded or saved")
         return account_response(503, {"error": "unavailable"})
+
+
+@lru_cache(maxsize=1)
+def directory_client(region: str):
+    import boto3
+    from botocore.config import Config
+
+    return boto3.client("cognito-idp", region_name=region, config=Config(
+        connect_timeout=2, read_timeout=3, retries={"mode": "standard", "total_max_attempts": 2},
+    ))
+
+
+def user_directory():
+    pool = os.environ["COGNITO_ISSUER"].rstrip("/").rsplit("/", 1)[-1]
+    region = pool.split("_", 1)[0]
+    return directory_client(region), pool
+
+
+def user_groups(client, pool: str, username: str) -> set[str]:
+    groups = client.get_paginator("admin_list_groups_for_user").paginate(UserPoolId=pool, Username=username)
+    return {group["GroupName"] for page in groups for group in page.get("Groups", [])}
+
+
+def admin_users(payload: dict, claims: dict) -> dict:
+    cursor = payload.get("before")
+    if cursor is not None and (not isinstance(cursor, str) or not cursor or len(cursor) > 4096):
+        return account_response(400, {"error": "invalid_cursor"})
+
+    client, pool = user_directory()
+    options = {"PaginationToken": cursor} if cursor else {}
+    page = client.list_users(UserPoolId=pool, Limit=12, **options)
+    users = []
+    for account in page.get("Users", []):
+        if account.get("UserStatus") not in ("CONFIRMED", "EXTERNAL_PROVIDER"):
+            continue
+        attributes = {item["Name"]: item["Value"] for item in account.get("Attributes", [])}
+        subject = parse_reservation_id(attributes.get("sub"))
+        if not subject:
+            continue
+        users.append({
+            "username": account["Username"],
+            "subject": subject,
+            "name": attributes.get("name"),
+            "email": attributes.get("email"),
+            "enabled": account["Enabled"],
+            "email_verified": attributes.get("email_verified") == "true",
+            "current_user": subject == claims["sub"],
+        })
+
+    if users:
+        signups = supabase_client().table("rsvp").select("volunteer_account_sub").in_(
+            "volunteer_account_sub", [user["subject"] for user in users],
+        ).execute().data
+        volunteered = {signup["volunteer_account_sub"] for signup in signups}
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            memberships = executor.map(lambda user: user_groups(client, pool, user["username"]), users)
+            for user, groups in zip(users, memberships):
+                normalized = {group.lower() for group in groups}
+                user["role"] = next(role for role in USER_ROLES if role == "attendee" or role in normalized)
+                user["volunteered"] = user.pop("subject") in volunteered
+
+    return account_response(200, {
+        "users": users, "next": page.get("PaginationToken"),
+        "can_edit": EDIT_USER_ROLES in account_permissions(claims),
+    })
+
+
+def admin_save_user_role(payload: dict, claims: dict) -> dict:
+    username, role = payload.get("username"), payload.get("role")
+    if not isinstance(username, str) or not 1 <= len(username) <= 128 or role not in USER_ROLES:
+        return account_response(400, {"error": "invalid_user_role"})
+
+    client, pool = user_directory()
+    actor = claims.get("username")
+    if not isinstance(actor, str) or EDIT_USER_ROLES not in account_permissions({
+        "cognito:groups": list(user_groups(client, pool, actor)),
+    }):
+        return account_response(403, {"error": "forbidden"})
+
+    try:
+        account = client.admin_get_user(UserPoolId=pool, Username=username)
+    except client.exceptions.UserNotFoundException:
+        return account_response(404, {"error": "user_not_found"})
+
+    attributes = {item["Name"]: item["Value"] for item in account.get("UserAttributes", [])}
+    if attributes.get("sub") == claims["sub"]:
+        return account_response(409, {"error": "own_role"})
+    if role != "attendee" and (not account["Enabled"] or attributes.get("email_verified") != "true"):
+        return account_response(409, {"error": "account_not_eligible"})
+
+    membership = {"UserPoolId": pool, "Username": account["Username"]}
+    groups = user_groups(client, pool, account["Username"])
+    if role != "attendee" and not any(group.lower() == role for group in groups):
+        try:
+            client.admin_add_user_to_group(**membership, GroupName=role)
+        except client.exceptions.ResourceNotFoundException:
+            try:
+                client.create_group(UserPoolId=pool, GroupName=role)
+            except client.exceptions.GroupExistsException:
+                pass
+            client.admin_add_user_to_group(**membership, GroupName=role)
+
+    for group in groups:
+        if group.lower() in ("admin", "volunteer") and group.lower() != role:
+            client.admin_remove_user_from_group(**membership, GroupName=group)
+
+    logger.info("Cognito role set actor=%s subject=%s role=%s", claims["sub"], attributes.get("sub"), role)
+    return account_response(200, {"role": role})
 
 
 @lru_cache(maxsize=1)
