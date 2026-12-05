@@ -972,7 +972,9 @@ def volunteer_email_body(entry: dict, submission_id: str, context) -> tuple[str,
 
     interests = entry["interests"] if isinstance(entry["interests"], list) else []
     labels = [
-        role.removeprefix("volunteer-").replace("-", " ").title()
+        "Tri-Force Challenge"
+        if role in ("volunteer-triforce-challenge", "volunteer-cosplay-challenge")
+        else role.removeprefix("volunteer-").replace("-", " ").title()
         for role in interests
         if isinstance(role, str) and role.startswith("volunteer-")
     ]
