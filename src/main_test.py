@@ -489,3 +489,27 @@ class VolunteerEmailsAreRequiredTests(unittest.TestCase):
         live = [line.split("#", 1)[0] for line in workflow.splitlines()]
         self.assertTrue(any("unittest" in line for line in live), "the tests no longer run in CI")
         self.assertTrue(any("needs: test" in line for line in live), "deploy no longer waits for them")
+
+
+class VolunteerProfileEmailTests(unittest.TestCase):
+    def test_saving_an_email_updates_the_signed_in_accounts_profile(self):
+        subject = "e297ef37-8840-4b9e-9bbb-9be105feca2e"
+        client = Mock()
+        table = client.table.return_value
+        table.select.return_value.eq.return_value.limit.return_value.execute.return_value = (
+            SimpleNamespace(data=[{"email": "old@example.test"}])
+        )
+
+        email = main.volunteer_profile_email(
+            client,
+            subject,
+            {"email": " new@example.test "},
+            "account-volunteer-profile",
+        )
+
+        self.assertEqual(email, "new@example.test")
+        table.upsert.assert_called_once_with(
+            {"account_sub": subject, "email": "new@example.test"},
+            on_conflict="account_sub",
+            returning="minimal",
+        )
