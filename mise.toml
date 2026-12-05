@@ -50,6 +50,6 @@ python = "3.12"
 awscli = "2.39.6"
 gcloud = "529.0.0"
 
-[tasks."admin:grant"]
-description = "Grant volunteer admin access to one or more verified Cognito emails"
-run = "python3 scripts/configure-social-login.py --grant-admin"
+[tasks."cognito:grant"]
+description = "Choose a Cognito group and select accounts to grant access"
+run = "python3 scripts/configure-social-login.py --grant-group"

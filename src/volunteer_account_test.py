@@ -62,6 +62,13 @@ class VolunteerAccountTests(unittest.TestCase):
         response = main.lambda_handler({"body": json.dumps(request)}, None)
         return response["statusCode"], json.loads(response["body"])
 
+    def test_admin_permissions_include_volunteer_permissions(self):
+        volunteer = main.account_permissions({"cognito:groups": ["volunteer"]})
+        admin = main.account_permissions({"cognito:groups": ["admin"]})
+        self.assertIn(main.OWN_VOLUNTEER_SIGNUP, volunteer)
+        self.assertEqual(admin - volunteer, {main.VIEW_VOLUNTEER_SIGNUPS, main.EDIT_VOLUNTEER_REVIEWS})
+        self.assertTrue(volunteer < admin)
+
     def test_admin_review_requires_group_and_only_writes_review_fields(self):
         signup = {"id": 42, "verified": False, "notes": ""}
         changes = {"verified": True, "notes": "Confirmed by phone."}
@@ -76,6 +83,14 @@ class VolunteerAccountTests(unittest.TestCase):
                 self.assertEqual(call(action)["statusCode"], 401)
                 with patch.object(main, "volunteer_account_claims", return_value={"cognito:groups": ["volunteer"]}):
                     self.assertEqual(call(action, groups=["admin"])["statusCode"], 403)
+        self.get_client.assert_not_called()
+
+        with (
+            patch.object(main, "volunteer_account_claims", return_value={"cognito:groups": ["queue-reader"]}),
+            patch.dict(main.GROUP_PERMISSIONS, {"queue-reader": {main.VIEW_VOLUNTEER_SIGNUPS}}),
+        ):
+            self.assertEqual(call("access")["statusCode"], 200)
+            self.assertEqual(call("save", id=42, changes=changes)["statusCode"], 403)
         self.get_client.assert_not_called()
 
         with patch.object(main, "volunteer_account_claims", return_value={"cognito:groups": ["admin"]}):
