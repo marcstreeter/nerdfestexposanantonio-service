@@ -2,6 +2,7 @@
 """Configure cloud credentials and volunteer sign-in."""
 
 import argparse
+import base64
 import getpass
 import json
 import os
@@ -121,7 +122,11 @@ def setup_value(key, label, default="", prompt=False):
     if value and not prompt:
         return value
     default = value or default
-    hint = f" [{preview(value) if value else default}]" if default else ""
+    show_full_default = key in {
+        "COGNITO_REGION", "COGNITO_DOMAIN_PREFIX", "COGNITO_CALLBACK_URLS",
+    }
+    display_default = default if show_full_default or not value else preview(value)
+    hint = f" [{display_default}]" if default else ""
     value = input(f"{label}{hint}: ").strip() or default
     if not value:
         raise ValueError(f"{label} is required. Rerun setup or set {key} in .env.")
@@ -166,14 +171,22 @@ def editable_client(region, client):
 
 def bootstrap_cognito():
     values = configured_values("Cognito")
-    if retain_settings("Cognito", values):
-        return
+    if {"COGNITO_USER_POOL_ID", "COGNITO_APP_CLIENT_ID"} <= values.keys():
+        if retain_settings("Cognito", values):
+            return
     configured = bool(values)
-    region = setup_value("COGNITO_REGION", "AWS Region", "us-west-2", prompt=configured)
-    prefix = setup_value("COGNITO_DOMAIN_PREFIX", "Unique Cognito domain prefix", prompt=configured)
+    region = setup_value(
+        "COGNITO_REGION", "AWS Region (e.g. us-west-2, us-east-1, eu-west-1)",
+        "us-west-2", prompt=configured,
+    )
+    prefix = setup_value(
+        "COGNITO_DOMAIN_PREFIX", "Unique Cognito domain prefix (e.g. my-event-volunteers)",
+        prompt=configured,
+    )
     urls = list(dict.fromkeys(setup_value(
         "COGNITO_CALLBACK_URLS",
-        "Exact site callback URLs, separated by spaces",
+        "Exact site callback URLs, separated by spaces "
+        "(e.g. https://nerdfestexpo.com/callback http://localhost:3000/callback)",
         "http://localhost:3000/callback",
         prompt=configured,
     ).split()))
@@ -209,23 +222,17 @@ def bootstrap_cognito():
             raise ValueError(f"A pool named {pool_name} already exists outside this setup. Choose another prefix.")
         if pool.get("Domain") and pool["Domain"] != prefix:
             raise ValueError("The existing pool uses a different domain prefix.")
-        if pool.get("UserPoolTier") != "LITE" or (domain and domain.get("ManagedLoginVersion") != 1):
-            raise ValueError("The existing pool must use Cognito Lite and Hosted UI (classic).")
     else:
         pool = aws(region, "create-user-pool", payload={
             "PoolName": pool_name,
-            "UserPoolTier": "LITE",
+            "UserPoolTier": "ESSENTIALS",
             "UserPoolTags": {"volunteer-setup-domain": prefix},
             "DeletionProtection": "ACTIVE",
             "AutoVerifiedAttributes": ["email"],
+            "Schema": [{"Name": "email", "AttributeDataType": "String", "Required": True, "Mutable": True}],
             "AdminCreateUserConfig": {"AllowAdminCreateUserOnly": False},
         })["UserPool"]
         pool_id = pool["Id"]
-
-    if not domain:
-        aws(region, "create-user-pool-domain", payload={
-            "Domain": prefix, "UserPoolId": pool_id, "ManagedLoginVersion": 1,
-        })
 
     pool_args = ("--user-pool-id", pool_id)
     clients = aws(region, "list-user-pool-clients", *pool_args, "--max-results", "60")["UserPoolClients"]
@@ -257,6 +264,16 @@ def bootstrap_cognito():
         })["UserPoolClient"]
 
     client_id = client["ClientId"]
+    login_version = domain.get("ManagedLoginVersion", 1) if domain else (
+        1 if pool.get("UserPoolTier") == "LITE" else 2
+    )
+    if login_version == 2:
+        ensure_managed_login_branding(region, pool_id, client_id)
+    if not domain:
+        aws(region, "create-user-pool-domain", payload={
+            "Domain": prefix, "UserPoolId": pool_id, "ManagedLoginVersion": login_version,
+        })
+
     for _ in range(13):
         current = aws(region, "describe-user-pool-domain", "--domain", prefix).get("DomainDescription") or {}
         if current.get("Status") == "ACTIVE":
@@ -265,10 +282,11 @@ def bootstrap_cognito():
     else:
         raise ValueError("Cognito is still provisioning the domain. Rerun this task in a minute.")
 
-    style = aws(region, "get-ui-customization", *pool_args, "--client-id", client_id)["UICustomization"]
-    if not style.get("CSSVersion"):
-        aws(region, "set-ui-customization", *pool_args, "--client-id", client_id,
-            "--css", ".background-customizable { background-color: #fff; }")
+    if login_version == 1:
+        style = aws(region, "get-ui-customization", *pool_args, "--client-id", client_id)["UICustomization"]
+        if not style.get("CSSVersion"):
+            aws(region, "set-ui-customization", *pool_args, "--client-id", client_id,
+                "--css", ".background-customizable { background-color: #fff; }")
 
     values = {
         "COGNITO_REGION": region,
@@ -284,8 +302,45 @@ def bootstrap_cognito():
     print(f"COGNITO_APP_CLIENT_ID={client_id}")
     print(f"PUBLIC_COGNITO_ISSUER=https://cognito-idp.{region}.amazonaws.com/{pool_id}")
     print(f"PUBLIC_COGNITO_CLIENT_ID={client_id}")
-    print(f"Provider callback URL: https://{prefix}.auth.{region}.amazoncognito.com/oauth2/idpresponse")
+    print("Site callback URLs saved for sign-in and sign-out:")
+    for url in urls:
+        print(f"  {url}")
+    print(f"Identity provider redirect URI (Google or Facebook → Cognito): "
+          f"https://{prefix}.auth.{region}.amazoncognito.com/oauth2/idpresponse")
     return "Configured"
+
+
+def ensure_managed_login_branding(region, pool_id, client_id):
+    options = ("--user-pool-id", pool_id, "--client-id", client_id)
+    try:
+        branding = aws(region, "describe-managed-login-branding-by-client", *options)["ManagedLoginBranding"]
+    except ValueError as error:
+        if "(ResourceNotFoundException)" not in str(error):
+            raise
+        branding = aws(
+            region, "create-managed-login-branding", *options, "--use-cognito-provided-values",
+        )["ManagedLoginBranding"]
+
+    assets = branding.get("Assets", [])
+    if any(asset["Category"] == "PAGE_BACKGROUND" for asset in assets):
+        return
+    skyline = Path(__file__).with_name("assets") / "cognito-skyline.jpg"
+    encoded = base64.b64encode(skyline.read_bytes()).decode("ascii")
+    settings = branding.get("Settings") or {}
+    background = settings.setdefault("components", {}).setdefault("pageBackground", {})
+    background.setdefault("image", {})["enabled"] = True
+    for mode in ("lightMode", "darkMode"):
+        background.setdefault(mode, {})["color"] = "0b0920ff"
+    aws(region, "update-managed-login-branding", payload={
+        "UserPoolId": pool_id,
+        "ManagedLoginBrandingId": branding["ManagedLoginBrandingId"],
+        "Settings": settings,
+        "Assets": [*assets, *(
+            {"Category": "PAGE_BACKGROUND", "ColorMode": mode, "Extension": "JPEG", "Bytes": encoded}
+            for mode in ("LIGHT", "DARK")
+        )],
+        "UseCognitoProvidedValues": False,
+    })
 
 
 SUPABASE_CLI = ["npx", "--yes", "supabase@3.5.0"]
@@ -602,25 +657,35 @@ def apply_pending_migrations():
     return "Ran SQL successfully (schema changes not measured)"
 
 
+DEPLOY_WORKFLOWS = {
+    "marcstreeter/nerdfestexposanantonio-service": "deploy.yml",
+    "marcstreeter/nerdfestexposanantonio": "merge.yml",
+}
+
+
+def deployment_variables(pool_id, client_id):
+    region = pool_id.split("_", 1)[0]
+    return {
+        "PUBLIC_COGNITO_ISSUER": f"https://cognito-idp.{region}.amazonaws.com/{pool_id}",
+        "PUBLIC_COGNITO_CLIENT_ID": client_id,
+    }
+
+
 def set_github_actions_variables(pool_id, client_id):
     if not pool_id or not client_id:
         return "Waiting for Cognito settings"
 
-    region = pool_id.split("_", 1)[0]
-    variables = {
-        "PUBLIC_COGNITO_ISSUER": f"https://cognito-idp.{region}.amazonaws.com/{pool_id}",
-        "PUBLIC_COGNITO_CLIENT_ID": client_id,
-    }
+    variables = deployment_variables(pool_id, client_id)
     for key, value in variables.items():
         print(f"  {key}={value}")
     if input("Set these GitHub Actions variables in both Nerd Fest repos now? [y/N] ").strip().lower() not in {"y", "yes"}:
         return "Skipped"
 
-    for repo in ("nerdfestexposanantonio-service", "nerdfestexposanantonio"):
+    for repo in DEPLOY_WORKFLOWS:
         for key, value in variables.items():
             try:
                 subprocess.run(
-                    ["gh", "variable", "set", key, "--repo", f"marcstreeter/{repo}", "--body", value],
+                    ["gh", "variable", "set", key, "--repo", repo, "--body", value],
                     check=True,
                 )
             except (OSError, subprocess.CalledProcessError):
@@ -628,9 +693,169 @@ def set_github_actions_variables(pool_id, client_id):
     return "Set in both repos"
 
 
+def general_teardown():
+    host = urlsplit(os.getenv("SUPABASE_URL", "").strip()).hostname or ""
+    project = re.fullmatch(r"([a-z0-9]+)\.supabase\.co", host)
+    pool_id = os.getenv("COGNITO_USER_POOL_ID", "").strip()
+    prefix = os.getenv("COGNITO_DOMAIN_PREFIX", "").strip()
+    client_id = os.getenv("COGNITO_APP_CLIENT_ID", "").strip()
+    if not project:
+        raise ValueError("Set SUPABASE_URL to the hosted project URL in .env.")
+    if (pool_id or client_id) and not (
+        re.fullmatch(r"[a-z0-9-]+_[A-Za-z0-9]+", pool_id) and prefix and client_id
+    ):
+        raise ValueError("Set the Cognito pool ID, domain prefix, and app client ID in .env.")
+
+    ref = project.group(1)
+    database_args = [*SUPABASE_CLI, "db", "query", f"--remote={ref}"]
+    database_state = subprocess.run(
+        [*database_args, "--read-only", "--output-format", "json",
+         "select to_regclass('public.rsvp') is not null as live_rsvp"],
+        capture_output=True, text=True, check=True,
+    )
+    response = json.loads(database_state.stdout)
+    rows = response.get("rows") if isinstance(response, dict) else response
+    if (
+        not isinstance(rows, list)
+        or len(rows) != 1
+        or not isinstance(rows[0], dict)
+        or not isinstance(rows[0].get("live_rsvp"), bool)
+    ):
+        raise ValueError("Supabase returned an unexpected result while checking for public.rsvp. Teardown stopped.")
+    archive_database = rows[0]["live_rsvp"]
+    if not archive_database and not pool_id:
+        print("No live RSVP tables or configured Cognito pool to tear down.")
+        return
+
+    pool = None
+    matching_variables = []
+    if pool_id:
+        region = pool_id.split("_", 1)[0]
+        pool_args = ("--user-pool-id", pool_id)
+        try:
+            pool = aws(region, "describe-user-pool", *pool_args)["UserPool"]
+        except ValueError as error:
+            if "(ResourceNotFoundException)" not in str(error):
+                raise
+            pool = None
+        if pool and (
+            pool["Name"] != f"{prefix}-volunteers"
+            or pool.get("UserPoolTags", {}).get("volunteer-setup-domain") != prefix
+            or pool.get("Domain") not in (None, prefix)
+            or pool.get("CustomDomain")
+        ):
+            raise ValueError("The Cognito pool does not match the volunteer setup. Check the IDs in .env.")
+
+        variables = {
+            "PUBLIC_COGNITO_ISSUER": f"https://cognito-idp.{region}.amazonaws.com/{pool_id}",
+            "PUBLIC_COGNITO_CLIENT_ID": client_id,
+        }
+        for repo in ("nerdfestexposanantonio-service", "nerdfestexposanantonio"):
+            target = f"marcstreeter/{repo}"
+            result = subprocess.run(
+                ["gh", "variable", "list", "--repo", target, "--json", "name,value"],
+                capture_output=True, text=True, check=True,
+            )
+            matching_variables.extend(
+                (target, item["name"]) for item in json.loads(result.stdout)
+                if variables.get(item["name"]) == item["value"]
+            )
+
+    print("\nWARNING: This teardown is destructive.")
+    if pool:
+        print("Confirming permanently deletes Cognito user accounts and interrupts live volunteer sign-in.")
+    if archive_database:
+        print("The Supabase data is preserved in a read-only archive. The live public schema is replaced.")
+    print("No changes have been made yet. Press Enter without typing the ref to cancel.\n")
+    if archive_database:
+        print(f"Supabase {ref}: archive the entire public schema as public_archived_<UTC timestamp> and freeze archived tables.")
+    if pool:
+        print(f"Cognito {pool_id}: delete the volunteer pool, including all accounts, clients and sign-in providers.")
+    elif not pool_id:
+        print("Cognito: no pool or app client IDs configured in .env.")
+    for repo, name in matching_variables:
+        print(f"GitHub {repo}: delete {name}.")
+    if input(f"Type the Supabase project ref ({ref}) to confirm teardown: ").strip() != ref:
+        print("Teardown cancelled.")
+        return
+
+    if archive_database:
+        subprocess.run([*database_args, "--file", "sql/archive_public.sql", "--yes"], check=True)
+    if pool:
+        if pool.get("DeletionProtection") == "ACTIVE":
+            allowed = aws(region, "update-user-pool", "--generate-cli-skeleton", "input")
+            settings = {key: value for key, value in pool.items() if key in allowed}
+            if pool.get("UserPoolTier") == "LITE":
+                # DescribeUserPool can return defaults that Lite rejects when submitted explicitly.
+                policies = dict(settings.get("Policies", {}))
+                if policies.get("SignInPolicy") == {"AllowedFirstAuthFactors": ["PASSWORD"]}:
+                    policies.pop("SignInPolicy")
+                    settings["Policies"] = policies
+                for key, default in (
+                    ("KeyConfiguration", {"KeyType": "AWS_OWNED_KEY"}),
+                    ("IssuerConfiguration", {"Type": "ORIGINAL"}),
+                ):
+                    if settings.get(key) == default:
+                        settings.pop(key)
+            aws(region, "update-user-pool", payload={
+                **settings, "UserPoolId": pool_id, "DeletionProtection": "INACTIVE",
+            })
+        if pool.get("Domain"):
+            aws(region, "delete-user-pool-domain", *pool_args, "--domain", prefix)
+        aws(region, "delete-user-pool", *pool_args)
+    for repo, name in matching_variables:
+        subprocess.run(["gh", "variable", "delete", name, "--repo", repo], check=True)
+    save_setup_values({"COGNITO_USER_POOL_ID": "", "COGNITO_APP_CLIENT_ID": ""})
+    print("Teardown complete. Run mise run general:setup to provision the next event.")
+
+
+def deploy_from_github(pool_id, client_id, *, verify_variables):
+    if input("Deploy main to production now (Lambda first, then the site)? [y/N] ").strip().lower() not in {"y", "yes"}:
+        return "Skipped"
+
+    if verify_variables:
+        expected = deployment_variables(pool_id, client_id)
+        for repo in DEPLOY_WORKFLOWS:
+            response = subprocess.run(
+                ["gh", "variable", "list", "--repo", repo, "--json", "name,value"],
+                capture_output=True, text=True, check=True,
+            )
+            current = {item["name"]: item["value"] for item in json.loads(response.stdout)}
+            mismatches = [name for name, value in expected.items() if current.get(name) != value]
+            if mismatches:
+                raise ValueError(
+                    f"{repo} has missing or different GitHub Actions variables: {', '.join(mismatches)}. "
+                    "Rerun general:setup and choose to set the variables before deploying."
+                )
+
+    for repo, workflow in DEPLOY_WORKFLOWS.items():
+        dispatch = subprocess.run(
+            ["gh", "workflow", "run", workflow, "--repo", repo, "--ref", "main"],
+            capture_output=True, text=True, check=False,
+        )
+        output = (dispatch.stdout + "\n" + dispatch.stderr).strip()
+        if dispatch.returncode:
+            if "does not have 'workflow_dispatch' trigger" in output:
+                raise ValueError(
+                    f"{repo}/.github/workflows/{workflow} on GitHub's main branch "
+                    "does not allow manual deployment. Merge the workflow_dispatch change "
+                    "into main before retrying. Local workflow edits are invisible to GitHub Actions."
+                )
+            raise ValueError(f"Could not dispatch {repo}/{workflow} on main. {output}")
+        run = re.search(rf"https://github\.com/{re.escape(repo)}/actions/runs/(\d+)", output)
+        if not run:
+            raise ValueError(f"GitHub accepted {repo}/{workflow} but returned no run URL. Check Actions for the run.")
+        print(f"Watching {run.group(0)}", flush=True)
+        subprocess.run(
+            ["gh", "run", "watch", run.group(1), "--repo", repo, "--exit-status", "--compact"],
+            check=True,
+        )
+    return "Lambda and site deployed"
+
+
 def general_setup():
     results = dict.fromkeys(
-        ("Supabase", "Cognito", "Google", "Facebook", "SQL migrations", "GitHub Actions variables"),
+        ("Supabase", "Cognito", "Google", "Facebook", "SQL migrations", "GitHub Actions variables", "Deployment"),
         "Not run",
     )
 
@@ -676,6 +901,17 @@ def general_setup():
         results["GitHub Actions variables"] = set_github_actions_variables(
             cognito.get("COGNITO_USER_POOL_ID"), cognito.get("COGNITO_APP_CLIENT_ID"),
         )
+        if cognito.get("COGNITO_USER_POOL_ID") and cognito.get("COGNITO_APP_CLIENT_ID"):
+            print()
+            print_section("Deployment")
+            results["Deployment"] = "Incomplete"
+            verify_variables = results["GitHub Actions variables"] == "Skipped"
+            results["Deployment"] = deploy_from_github(
+                cognito["COGNITO_USER_POOL_ID"], cognito["COGNITO_APP_CLIENT_ID"],
+                verify_variables=verify_variables,
+            )
+            if verify_variables and results["Deployment"] == "Lambda and site deployed":
+                results["GitHub Actions variables"] = "Verified in both repos"
     finally:
         skipped_providers = [
             provider for provider in ("Google", "Facebook") if results[provider] == "Skipped"
@@ -704,7 +940,7 @@ def general_setup():
 
         next_steps = []
         if not {"COGNITO_USER_POOL_ID", "COGNITO_APP_CLIENT_ID"} <= cognito.keys():
-            next_steps.append("Run mise run cognito:setup to finish configuring the volunteer app client.")
+            next_steps.append("Cognito setup is incomplete. Resolve the issue above and rerun mise run general:setup.")
         if results["Google"] == "Waiting for provider credentials":
             next_steps.append("Create the Google OAuth client, then run mise run google:setup and choose Update.")
         migrations_step = (
@@ -730,18 +966,21 @@ def general_setup():
             )
         if results["SQL migrations"] != "Ran SQL successfully (schema changes not measured)":
             next_steps.append(migrations_step)
-        if results["GitHub Actions variables"] != "Set in both repos":
+        if results["GitHub Actions variables"] not in {"Set in both repos", "Verified in both repos", "Skipped"}:
             next_steps.append(actions_step)
-        next_steps.extend([
-            "Deploy the service Lambda, then deploy the site. See README.md#volunteer-accounts.",
-            "Submit a test signup and verify it appears under My Volunteer Signups after signing out and back in.",
-        ])
+        if results["Deployment"] in {"Skipped", "Not run"}:
+            next_steps.append("Deploy the service Lambda, then deploy the site. See README.md#volunteer-accounts.")
+        if results["Deployment"] != "Incomplete":
+            next_steps.append(
+                "Submit a test signup and verify the complete signup appears in read-only mode after signing out and back in."
+            )
         if results["Facebook"].startswith(("Enabled in Cognito", "Already enabled in Cognito")):
             next_steps.extend(FACEBOOK_PUBLISH_STEPS)
 
-        print("\nNext steps")
-        for number, step in enumerate(next_steps, 1):
-            print(f"  {number}. " + step.replace("\n", "\n  "))
+        if next_steps:
+            print("\nNext steps")
+            for number, step in enumerate(next_steps, 1):
+                print(f"  {number}. " + step.replace("\n", "\n  "))
 
 
 
@@ -755,10 +994,13 @@ def main(argv=None, *, in_general_setup=False):
     setup.add_argument("--supabase", action="store_true", help="Configure the Supabase project in .env.")
     setup.add_argument("--login", action="store_true", help="Offer sign-in for each cloud CLI.")
     setup.add_argument("--general", action="store_true", help="Configure the event’s cloud services and print deployment next steps.")
+    setup.add_argument("--teardown", action="store_true", help="Archive Supabase and remove volunteer sign-in resources.")
     parser.add_argument("--provider", choices=["Google", "Facebook"])
     parser.add_argument("--facebook-api-version", metavar="vX.Y")
     parser.add_argument("--facebook-guide", action="store_true", help="Walk through the Meta dashboard.")
     args = parser.parse_args(argv)
+    if args.teardown:
+        return general_teardown()
     if args.login:
         return general_login()
     if args.facebook_guide and (args.provider != "Facebook" or not args.from_env):
@@ -784,7 +1026,7 @@ def main(argv=None, *, in_general_setup=False):
     if args.provider == "Facebook" and not in_general_setup:
         print_section("Facebook")
         print(FACEBOOK_PUBLIC_LOGIN_NOTICE)
-    if provider_values and retain_settings(args.provider, provider_values):
+    if args.provider != "Google" and provider_values and retain_settings(args.provider, provider_values):
         return
 
     version_only = False
@@ -810,24 +1052,33 @@ def main(argv=None, *, in_general_setup=False):
         parser.error("Use a Cognito user pool ID such as us-west-2_Example.")
 
     region = args.pool_id.split("_", 1)[0]
-    if args.from_env and args.provider == "Google":
-        if not wait_for_cli(
-            "Google Cloud", lambda: check_cli("gcloud", "auth", "print-access-token", "--quiet"),
-            "mise run google:login",
-        ):
-            return
     if not aws_ready(region):
         return
-    if args.from_env and args.provider == "Google":
-        project = select_google_project()
-        if project is None:
-            return
 
     pool_args = ("--user-pool-id", args.pool_id)
     pool = aws(region, "describe-user-pool", *pool_args)["UserPool"]
     client = aws(
         region, "describe-user-pool-client", *pool_args, "--client-id", args.app_client_id,
     )["UserPoolClient"]
+    reconnect_google = False
+    if args.from_env and args.provider == "Google":
+        saved_credentials = {"GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"} <= provider_values.keys()
+        if saved_credentials and "Google" not in client.get("SupportedIdentityProviders", []):
+            if input("Reconnect Google sign-in using the saved OAuth credentials? [Y/n] ").strip().lower() not in {"", "y", "yes"}:
+                return
+            reconnect_google = True
+        else:
+            if saved_credentials and retain_settings("Google", provider_values):
+                return
+            if not wait_for_cli(
+                "Google Cloud", lambda: check_cli("gcloud", "auth", "print-access-token", "--quiet"),
+                "mise run google:login",
+            ):
+                return
+            project = select_google_project()
+            if project is None:
+                return
+
     domain = pool.get("CustomDomain")
     if not domain and pool.get("Domain"):
         domain = f"{pool['Domain']}.auth.{region}.amazoncognito.com"
@@ -842,7 +1093,7 @@ def main(argv=None, *, in_general_setup=False):
 
     issuer = f"https://cognito-idp.{region}.amazonaws.com/{args.pool_id}"
     callback_url = f"https://{domain}/oauth2/idpresponse"
-    print(f"Provider callback URL: {callback_url}")
+    print(f"Identity provider redirect URI ({args.provider} → Cognito): {callback_url}")
     print(f"PUBLIC_COGNITO_ISSUER={issuer}")
     print(f"PUBLIC_COGNITO_CLIENT_ID={args.app_client_id}")
     if args.provider is None:
@@ -865,7 +1116,7 @@ def main(argv=None, *, in_general_setup=False):
     elif args.facebook_guide:
         client_id, secret, args.facebook_api_version = guide_facebook(domain, callback_url, update=bool(provider_values))
     elif args.from_env:
-        credentials = provider_credentials(args.provider, domain, project, update=bool(provider_values))
+        credentials = provider_credentials(args.provider, domain, project, update=bool(provider_values) and not reconnect_google)
         if credentials is None:
             return 1
         client_id, secret = credentials
@@ -953,5 +1204,5 @@ def main(argv=None, *, in_general_setup=False):
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (OSError, ValueError, KeyError, EOFError, getpass.GetPassWarning) as error:
+    except (OSError, ValueError, KeyError, EOFError, getpass.GetPassWarning, subprocess.CalledProcessError) as error:
         raise SystemExit(str(error) or "Setup canceled. Rerun the task in an interactive terminal.") from None
