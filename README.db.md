@@ -144,3 +144,7 @@ The action replies with a JSON boolean and queries only the row ID.
 
 Delete event signup and alert rows manually after the event. Review the
 database backup retention separately when planning removal.
+
+## Volunteer signup details
+
+Apply [volunteer_signup_details.sql](sql/volunteer_signup_details.sql) after the account and notification migrations and before deploying the updated service.

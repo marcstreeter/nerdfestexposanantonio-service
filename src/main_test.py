@@ -513,3 +513,55 @@ class VolunteerProfileEmailTests(unittest.TestCase):
             on_conflict="account_sub",
             returning="minimal",
         )
+
+
+class VolunteerSignupDetailsTests(unittest.TestCase):
+    subject = "e297ef37-8840-4b9e-9bbb-9be105feca2e"
+
+    def test_read_restores_signup_and_uses_the_verified_account_type(self):
+        client = Mock()
+        client.rpc.return_value.execute.return_value.data = {
+            "profile": None,
+            "signup": {
+                "name": '{"first":"Alex","last":"Example"}',
+                "interests": ["volunteer-setup"],
+                "contact": {"phone": "+15125550123", "comment": "Notes"},
+            },
+        }
+        with (
+            patch.object(main, "volunteer_account_claims", return_value={"sub": self.subject}),
+            patch.object(main, "supabase_client", return_value=client),
+        ):
+            response = main.lambda_handler({
+                "action": "account-volunteer-details",
+                "subject": "different-account",
+                "account_type": "admin",
+            }, None)
+        self.assertEqual(response["statusCode"], 200)
+        details = json.loads(response["body"])
+        self.assertEqual(details["account_type"], "volunteer")
+        self.assertEqual(details["profile"]["first_name"], "Alex")
+        self.assertEqual(details["profile"]["phone"], "+15125550123")
+        self.assertEqual(details["signup"]["contact"]["comment"], "Notes")
+        client.rpc.assert_called_once_with("volunteer_signup_details", {"subject": self.subject})
+
+    def test_contact_save_validates_channels_and_normalizes_phone(self):
+        client = Mock()
+        client.rpc.return_value.execute.return_value.data = {"profile": None, "signup": None}
+        profile = {
+            "first_name": "Alex", "last_name": "Example", "email": "",
+            "phone": "512-555-0123", "event_updates": ["email"],
+        }
+        request = {"action": "account-volunteer-save-profile", "profile": profile}
+        with (
+            patch.object(main, "volunteer_account_claims", return_value={"sub": self.subject}),
+            patch.object(main, "supabase_client", return_value=client),
+        ):
+            self.assertEqual(main.lambda_handler(request, None)["statusCode"], 400)
+            client.rpc.assert_not_called()
+            profile["event_updates"] = ["sms"]
+            self.assertEqual(main.lambda_handler(request, None)["statusCode"], 200)
+        client.rpc.assert_called_once_with("volunteer_signup_details", {
+            "subject": self.subject,
+            "profile_changes": {**profile, "phone": "+15125550123"},
+        })

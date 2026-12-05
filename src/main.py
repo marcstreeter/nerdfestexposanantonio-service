@@ -68,14 +68,27 @@ def lambda_handler(event, context):
 
     action = payload.get("action")
     account_sub = None
-    if action in ("account-volunteer-submit", "account-volunteer-list", "account-volunteer-profile"):
+    details_actions = ("account-volunteer-details", "account-volunteer-save-profile", "account-volunteer-save-signup")
+    if action in ("account-volunteer-submit", "account-volunteer-list", "account-volunteer-profile", *details_actions):
         try:
-            account_sub = volunteer_account_sub(event)
+            claims = volunteer_account_claims(event)
+            account_sub = claims["sub"]
         except (jwt.PyJWKClientConnectionError, OSError, ValueError):
             logger.error("Volunteer authentication is unavailable")
             return account_response(503, {"error": "unavailable"})
         except (jwt.InvalidTokenError, jwt.PyJWKClientError):
             return account_response(401, {"error": "unauthorized"})
+
+        if action in details_actions:
+            try:
+                return account_response(200, volunteer_details(account_sub, payload, action, claims))
+            except jwt.InvalidTokenError:
+                return account_response(401, {"error": "unauthorized"})
+            except InvalidVolunteerDetails:
+                return account_response(400, {"error": "invalid_details"})
+            except Exception:
+                logger.error("Volunteer details could not be loaded or saved")
+                return account_response(503, {"error": "unavailable"})
 
         if action in ("account-volunteer-profile", "account-volunteer-submit"):
             try:
@@ -230,7 +243,7 @@ def cognito_keys(issuer: str) -> jwt.PyJWKClient:
     return jwt.PyJWKClient(f"{issuer}/.well-known/jwks.json", timeout=3)
 
 
-def volunteer_account_sub(event: dict) -> str:
+def volunteer_account_claims(event: dict) -> dict:
     headers = event.get("headers") or {}
     authorization = next(
         (value for key, value in headers.items() if key.lower() == "authorization"), ""
@@ -240,8 +253,7 @@ def volunteer_account_sub(event: dict) -> str:
     scheme, _, token = authorization.partition(" ")
     if scheme.lower() != "bearer":
         raise jwt.InvalidTokenError("Bearer token required")
-    claims = volunteer_claims(token, "access")
-    return claims["sub"]
+    return volunteer_claims(token, "access")
 
 
 def volunteer_claims(token: object, token_use: str) -> dict:
@@ -269,6 +281,106 @@ def volunteer_claims(token: object, token_use: str) -> dict:
     except (ValueError, TypeError, AttributeError):
         raise jwt.InvalidTokenError("Invalid Cognito subject") from None
     return claims
+
+
+class InvalidVolunteerDetails(ValueError):
+    pass
+
+
+def clean_volunteer_profile(profile: object) -> dict:
+    if not isinstance(profile, dict):
+        raise InvalidVolunteerDetails()
+    fields = {}
+    for key, limit in (("first_name", 120), ("last_name", 120), ("email", 254), ("phone", 40)):
+        value = profile.get(key)
+        if not isinstance(value, str) or len(value.strip()) > limit:
+            raise InvalidVolunteerDetails()
+        fields[key] = value.strip()
+    phone = normalize_signup_phone(fields["phone"])
+    email = fields["email"]
+    if phone is None or not valid_signup_email(email) or not (email or phone):
+        raise InvalidVolunteerDetails()
+    updates = profile.get("event_updates")
+    if not isinstance(updates, list) or any(
+        not ((channel == "email" and email) or (channel == "sms" and phone))
+        for channel in updates
+    ):
+        raise InvalidVolunteerDetails()
+    return {**fields, "phone": phone, "event_updates": list(dict.fromkeys(updates))}
+
+
+def volunteer_details(subject: str, payload: dict, action: str, access_claims: dict) -> dict:
+    params = {"subject": subject}
+    provider_email = ""
+    if action == "account-volunteer-details":
+        if payload.get("id_token"):
+            claims = volunteer_claims(payload["id_token"], "id")
+            if claims["sub"] != subject:
+                raise jwt.InvalidTokenError("Unexpected profile subject")
+            email = claims.get("email")
+            if valid_signup_email(email):
+                provider_email = email.strip()
+    else:
+        profile = clean_volunteer_profile(payload.get("profile"))
+        params["profile_changes"] = profile
+        if action == "account-volunteer-save-signup":
+            if not profile["first_name"] or not profile["last_name"]:
+                raise InvalidVolunteerDetails()
+            request_id = parse_reservation_id(payload.get("volunteer_submission_id"))
+            interests = payload.get("rsvp_interests")
+            contact = payload.get("rsvp_contact")
+            network = payload.get("rsvp_network")
+            if not request_id or not isinstance(contact, dict) or not isinstance(network, dict):
+                raise InvalidVolunteerDetails()
+            if not isinstance(interests, list) or len(interests) > 100 or any(
+                not isinstance(role, str) or not re.fullmatch(r"volunteer-[a-z0-9-]{1,100}", role)
+                for role in interests
+            ):
+                raise InvalidVolunteerDetails()
+            params["signup_changes"] = {
+                "request_id": request_id,
+                "interests": interests,
+                "contact": {
+                    "signup_type": "volunteer",
+                    **{key: value for key in ("comment", "other_volunteer_role")
+                       if isinstance(value := contact.get(key), str)},
+                },
+                "network": {key: value for key in ("source", "comment")
+                            if isinstance(value := network.get(key), str)},
+            }
+
+    details = supabase_client().rpc("volunteer_signup_details", params).execute().data
+    signup = details["signup"] or {}
+    contact = signup.get("contact") or {}
+    try:
+        name = json.loads(signup.get("name", "null"))
+    except (TypeError, ValueError):
+        name = {"first": signup.get("name")}
+    if not isinstance(name, dict):
+        name = {}
+    groups = access_claims.get("cognito:groups", [])
+    groups = {group.lower() for group in groups if isinstance(group, str)} if isinstance(groups, list) else set()
+    details["account_type"] = (
+        "admin" if "admin" in groups else
+        "volunteer" if "volunteer" in groups or signup else
+        "attendee"
+    )
+    saved = details["profile"] or {}
+    # Older profiles only stored an email. Fill missing fields from their latest signup.
+    def field(key, fallback):
+        value = saved.get(key)
+        return fallback if value is None else value
+
+    migrated = saved.get("event_updates") is not None
+    details["profile"] = {
+        "first_name": field("first_name", name.get("first") or ""),
+        "last_name": field("last_name", name.get("last") or ""),
+        "email": (saved.get("email") or "") if migrated else
+                 (saved.get("email") or contact.get("email") or provider_email),
+        "phone": field("phone", contact.get("phone") or ""),
+        "event_updates": saved.get("event_updates") or [],
+    }
+    return details
 
 
 def volunteer_profile_email(client: Client, subject: str, payload: dict, action: str) -> str | None:
