@@ -386,12 +386,18 @@ def admin_users(payload: dict, claims: dict) -> dict:
         if account.get("UserStatus") not in ("CONFIRMED", "EXTERNAL_PROVIDER"):
             continue
         attributes = {item["Name"]: item["Value"] for item in account.get("Attributes", [])}
-        subject = parse_reservation_id(attributes.get("sub"))
+        subject = attributes.get("sub")
         if not subject:
             continue
+        # Cognito subjects are opaque identifiers. RSVP stores comparable
+        # subjects as PostgreSQL UUIDs, without requiring a UUID version.
+        try:
+            signup_subject = str(uuid.UUID(subject))
+        except ValueError:
+            signup_subject = None
         users.append({
             "username": account["Username"],
-            "subject": subject,
+            "signup_subject": signup_subject,
             "name": attributes.get("name"),
             "email": attributes.get("email"),
             "enabled": account["Enabled"],
@@ -399,17 +405,21 @@ def admin_users(payload: dict, claims: dict) -> dict:
             "current_user": subject == claims["sub"],
         })
 
-    if users:
+    signup_subjects = [user["signup_subject"] for user in users if user["signup_subject"]]
+    volunteered = set()
+    if signup_subjects:
         signups = supabase_client().table("rsvp").select("volunteer_account_sub").in_(
-            "volunteer_account_sub", [user["subject"] for user in users],
+            "volunteer_account_sub", signup_subjects,
         ).execute().data
         volunteered = {signup["volunteer_account_sub"] for signup in signups}
+
+    if users:
         with ThreadPoolExecutor(max_workers=4) as executor:
             memberships = executor.map(lambda user: user_groups(client, pool, user["username"]), users)
             for user, groups in zip(users, memberships):
                 normalized = {group.lower() for group in groups}
                 user["role"] = next(role for role in USER_ROLES if role == "attendee" or role in normalized)
-                user["volunteered"] = user.pop("subject") in volunteered
+                user["volunteered"] = user.pop("signup_subject") in volunteered
 
     return account_response(200, {
         "users": users, "next": page.get("PaginationToken"),

@@ -71,11 +71,11 @@ class VolunteerAccountTests(unittest.TestCase):
 
     def test_directory_distinguishes_signup_from_assigned_role(self):
         client = Mock()
-        subject = self.visitor
+        subject = "6f3dd813-8661-70a9-c975-5474d93a12e9"
         attributes = [{"Name": "sub", "Value": subject}, {"Name": "email", "Value": "person@example.test"}]
         client.list_users.return_value = {
             "Users": [
-                {"Username": "signed-in", "Enabled": True, "UserStatus": "CONFIRMED", "Attributes": attributes},
+                {"Username": "signed-in", "Enabled": True, "UserStatus": "EXTERNAL_PROVIDER", "Attributes": attributes},
                 {"Username": "pending", "Enabled": True, "UserStatus": "UNCONFIRMED", "Attributes": []},
             ],
             "PaginationToken": "next-page",
