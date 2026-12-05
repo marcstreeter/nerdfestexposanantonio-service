@@ -454,6 +454,13 @@ def hidden_value(prompt):
         return getpass.getpass(prompt).strip()
 
 
+FACEBOOK_PUBLIC_LOGIN_NOTICE = (
+    "Public Facebook Login requires Meta approval. If Meta requires business verification, "
+    "you’ll need a registered business or organization and documents Meta accepts. "
+    "Leave Facebook disabled if you can’t complete verification."
+)
+
+
 FACEBOOK_PUBLISH_STEPS = (
     "Test Facebook sign-in with a Meta app-role account.",
     "In Meta for Developers, open your app and go to Review → App Review → Verification. "
@@ -644,7 +651,9 @@ def general_setup():
         for provider, options in (("Google", []), ("Facebook", ["--facebook-guide"])):
             print()
             print_section(provider)
-            if configured_values(provider) or input(
+            if provider == "Facebook":
+                print(FACEBOOK_PUBLIC_LOGIN_NOTICE)
+            if (provider != "Facebook" and configured_values(provider)) or input(
                 f"Set up {provider} sign-in too? [y/N] "
             ).strip().lower() in {"y", "yes"}:
                 results[provider] = "Incomplete"
@@ -772,8 +781,9 @@ def main(argv=None, *, in_general_setup=False):
 
     project = ""
     provider_values = configured_values(args.provider) if args.from_env and args.provider else {}
-    if args.facebook_guide and not in_general_setup:
+    if args.provider == "Facebook" and not in_general_setup:
         print_section("Facebook")
+        print(FACEBOOK_PUBLIC_LOGIN_NOTICE)
     if provider_values and retain_settings(args.provider, provider_values):
         return
 
