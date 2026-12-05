@@ -4,6 +4,9 @@ import os
 import re
 import uuid
 from functools import lru_cache
+
+import jwt
+from functools import lru_cache
 from html import escape
 from urllib.parse import quote
 
@@ -63,6 +66,47 @@ def lambda_handler(event, context):
             status, result = 503, {"error": "unavailable"}
         return {"statusCode": status, "body": json.dumps(result)}
 
+    action = payload.get("action")
+    account_sub = None
+    if action in ("account-volunteer-submit", "account-volunteer-list", "account-volunteer-profile"):
+        try:
+            account_sub = volunteer_account_sub(event)
+        except (jwt.PyJWKClientConnectionError, OSError, ValueError):
+            logger.error("Volunteer authentication is unavailable")
+            return account_response(503, {"error": "unavailable"})
+        except (jwt.InvalidTokenError, jwt.PyJWKClientError):
+            return account_response(401, {"error": "unauthorized"})
+
+        if action in ("account-volunteer-profile", "account-volunteer-submit"):
+            try:
+                email = volunteer_profile_email(supabase_client(), account_sub, payload, action)
+            except jwt.InvalidTokenError:
+                return account_response(401, {"error": "unauthorized"})
+            except Exception:
+                logger.error("Volunteer profile is unavailable")
+                return account_response(503, {"error": "unavailable"})
+            if action == "account-volunteer-profile":
+                if payload.get("email") is not None and not email:
+                    return account_response(400, {"error": "invalid_email"})
+                return account_response(200, {"email": email})
+            if not email:
+                return account_response(409, {"error": "profile_email_required"})
+
+        if action == "account-volunteer-list":
+            try:
+                rows = (
+                    supabase_client().table("rsvp")
+                    .select("id,created_at,interests")
+                    .eq("volunteer_account_sub", account_sub)
+                    .order("created_at", desc=True)
+                    .order("id", desc=True)
+                    .execute().data
+                )
+                return account_response(200, {"signups": rows})
+            except Exception:
+                logger.error("Volunteer signups could not be loaded")
+                return account_response(503, {"error": "unavailable"})
+
     try:
         entry = parse_entry(event, payload)
     except Exception:
@@ -83,6 +127,45 @@ def lambda_handler(event, context):
         if normalized_phone is None:
             return {"statusCode": 400, "body": json.dumps({"error": "invalid_phone"})}
         contact = entry["contact"] = {**contact, "phone": normalized_phone}
+
+    if account_sub:
+        if not isinstance(contact, dict) or not isinstance(payload.get("rsvp_contact"), dict):
+            return account_response(400, {"error": "contact_required"})
+        submission_id = parse_reservation_id(payload.get("volunteer_submission_id"))
+        if not submission_id:
+            return account_response(400, {"error": "invalid_submission_id"})
+        name = entry["name"]
+        interests = payload.get("rsvp_interests")
+        if not isinstance(name, str) or not name.strip() or len(name) > 512:
+            return account_response(400, {"error": "invalid_name"})
+        if not isinstance(interests, list) or len(interests) > 100 or any(
+            not isinstance(role, str) or not re.fullmatch(r"volunteer-[a-z0-9-]{1,100}", role)
+            for role in interests
+        ):
+            return account_response(400, {"error": "invalid_volunteer_roles"})
+        entry.update(
+            contact={**contact, "signup_type": "volunteer"},
+            total=1,
+            whoami={},
+            volunteer_account_sub=account_sub,
+            volunteer_account_request_id=submission_id,
+        )
+        contact = entry["contact"]
+
+    if account_sub:
+        if not any(isinstance(value, str) and value.strip()
+                   for value in (contact.get("email"), contact.get("phone"))):
+            return account_response(400, {"error": "contact_required"})
+        entry["volunteer_submission_id"] = str(uuid.uuid4())
+        try:
+            supabase_client().table("rsvp").upsert(
+                entry, on_conflict="volunteer_account_sub,volunteer_account_request_id",
+                ignore_duplicates=True, returning="minimal",
+            ).execute()
+        except Exception:
+            logger.error("Account signup could not be saved")
+            return account_response(503, {"error": "unavailable"})
+        return account_response(200, {"registered": True})
 
     interests = entry["interests"]
     volunteer_form = isinstance(contact, dict) and contact.get("signup_type") == "volunteer"
@@ -132,6 +215,84 @@ def lambda_handler(event, context):
         logger.error("Signup could not be saved")
         return {"statusCode": 503, "body": json.dumps({"error": "unavailable"})}
     return {"statusCode": 200, "body": json.dumps({"registered": True})}
+
+
+def account_response(status: int, body: dict) -> dict:
+    return {
+        "statusCode": status,
+        "headers": {"Cache-Control": "no-store", "Content-Type": "application/json"},
+        "body": json.dumps(body),
+    }
+
+
+@lru_cache(maxsize=1)
+def cognito_keys(issuer: str) -> jwt.PyJWKClient:
+    return jwt.PyJWKClient(f"{issuer}/.well-known/jwks.json", timeout=3)
+
+
+def volunteer_account_sub(event: dict) -> str:
+    headers = event.get("headers") or {}
+    authorization = next(
+        (value for key, value in headers.items() if key.lower() == "authorization"), ""
+    )
+    if not isinstance(authorization, str):
+        raise jwt.InvalidTokenError("Bearer token required")
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer":
+        raise jwt.InvalidTokenError("Bearer token required")
+    claims = volunteer_claims(token, "access")
+    subject = parse_reservation_id(claims["sub"])
+    if not subject:
+        raise jwt.InvalidTokenError("Invalid Cognito subject")
+    return subject
+
+
+def volunteer_claims(token: object, token_use: str) -> dict:
+    issuer = os.getenv("COGNITO_ISSUER")
+    client_id = os.getenv("COGNITO_CLIENT_ID")
+    if not issuer or not client_id:
+        raise ValueError("Cognito account settings are required")
+    if not isinstance(token, str) or not token or len(token) > 8192:
+        raise jwt.InvalidTokenError("Invalid token")
+    if jwt.get_unverified_header(token).get("alg") != "RS256":
+        raise jwt.InvalidTokenError("Unexpected signing algorithm")
+    key = cognito_keys(issuer).get_signing_key_from_jwt(token)
+    id_token = token_use == "id"
+    claims = jwt.decode(
+        token, key.key, algorithms=["RS256"], issuer=issuer,
+        audience=client_id if id_token else None,
+        options={"require": ["exp", "iat", "sub"], "verify_aud": id_token},
+    )
+    if claims.get("token_use") != token_use or (
+        not id_token and claims.get("client_id") != client_id
+    ):
+        raise jwt.InvalidTokenError("Unexpected Cognito token")
+    return claims
+
+
+def volunteer_profile_email(client: Client, subject: str, payload: dict, action: str) -> str | None:
+    table = client.table("volunteer_profiles")
+    rows = table.select("email").eq("account_sub", subject).limit(1).execute().data
+    if rows:
+        return rows[0]["email"]
+    if action != "account-volunteer-profile":
+        return None
+
+    email = payload.get("email")
+    if email is None and payload.get("id_token"):
+        claims = volunteer_claims(payload["id_token"], "id")
+        if parse_reservation_id(claims["sub"]) != subject:
+            raise jwt.InvalidTokenError("Unexpected profile subject")
+        email = claims.get("email")
+    if not isinstance(email, str) or not email.strip() or len(email) > 254 or not valid_signup_email(email):
+        return None
+
+    table.upsert(
+        {"account_sub": subject, "email": email.strip()},
+        on_conflict="account_sub", ignore_duplicates=True, returning="minimal",
+    ).execute()
+    rows = table.select("email").eq("account_sub", subject).limit(1).execute().data
+    return rows[0]["email"] if rows else None
 
 
 def reservation_status(payload: dict) -> dict:
