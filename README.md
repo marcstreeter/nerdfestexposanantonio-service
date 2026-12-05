@@ -141,14 +141,15 @@ From this service repository, use the configured `COGNITO_USER_POOL_ID` and
 AWS CLI credentials to grant access:
 
 ```sh
-mise run admin:grant -- organizer@example.com another@example.com
+mise run cognito:grant
 ```
 
-Each organizer must first sign in through their chosen provider. Use the exact
-email stored on their enabled Cognito account. The task checks that the email
-is verified and maps to one account, then grants that account membership in the
-`admin` group. Organizers sign out and back in to pick up the group in their
-tokens. The navigation then shows **Volunteer Admin**. Removing membership in
+Choose **Admin** or **Volunteer**, then select one or more accounts by number.
+The task lists enabled users with verified emails from the configured Cognito
+pool. Each person must first sign in through their chosen provider. The task
+rechecks the selected accounts before adding them to the chosen group. Users sign out and back in to pick up the group in
+their tokens. The navigation shows **Volunteer Admin** for members of the
+Admin group. Removing membership in
 Cognito takes effect as new tokens are issued or existing access tokens expire.
 
 Use the email and phone links in the queue to contact each volunteer directly.

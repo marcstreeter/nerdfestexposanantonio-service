@@ -21,6 +21,18 @@ logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 
+OWN_VOLUNTEER_SIGNUP = "manage_own_volunteer_signup"
+VIEW_VOLUNTEER_SIGNUPS = "view_volunteer_signups"
+EDIT_VOLUNTEER_REVIEWS = "edit_volunteer_reviews"
+GROUP_PERMISSIONS = {
+    "admin": frozenset({VIEW_VOLUNTEER_SIGNUPS, EDIT_VOLUNTEER_REVIEWS}),
+}
+VOLUNTEER_ADMIN_ACTIONS = {
+    "admin-volunteer-access": VIEW_VOLUNTEER_SIGNUPS,
+    "admin-volunteer-list": VIEW_VOLUNTEER_SIGNUPS,
+    "admin-volunteer-save": EDIT_VOLUNTEER_REVIEWS,
+}
+
 VOLUNTEER_EMAIL_ADDRESS = "marc.alan.streeter@gmail.com"
 EVENT_ID = re.compile(r"[0-9]{4}-[a-z0-9]+(?:-[a-z0-9]+)*")
 EMAIL_ADDRESS = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
@@ -67,7 +79,7 @@ def lambda_handler(event, context):
         return {"statusCode": status, "body": json.dumps(result)}
 
     action = payload.get("action")
-    if action in ("admin-volunteer-access", "admin-volunteer-list", "admin-volunteer-save"):
+    if isinstance(action, str) and action in VOLUNTEER_ADMIN_ACTIONS:
         return admin_volunteer(event, payload, action)
 
     account_sub = None
@@ -81,6 +93,9 @@ def lambda_handler(event, context):
             return account_response(503, {"error": "unavailable"})
         except (jwt.InvalidTokenError, jwt.PyJWKClientError):
             return account_response(401, {"error": "unauthorized"})
+
+        if OWN_VOLUNTEER_SIGNUP not in account_permissions(claims):
+            return account_response(403, {"error": "forbidden"})
 
         if action in details_actions:
             try:
@@ -261,6 +276,14 @@ def account_groups(claims: dict) -> set[str]:
     return {group.lower() for group in groups if isinstance(group, str)} if isinstance(groups, list) else set()
 
 
+def account_permissions(verified_claims: dict) -> set[str]:
+    # Signed-in accounts can manage their own signup. Groups add permissions.
+    permissions = {OWN_VOLUNTEER_SIGNUP}
+    for group in account_groups(verified_claims):
+        permissions.update(GROUP_PERMISSIONS.get(group, ()))
+    return permissions
+
+
 def valid_signup_id(value: object) -> bool:
     return type(value) is int and 0 < value <= 2**63 - 1
 
@@ -273,7 +296,7 @@ def admin_volunteer(event: dict, payload: dict, action: str) -> dict:
     except (jwt.InvalidTokenError, jwt.PyJWKClientError):
         return account_response(401, {"error": "unauthorized"})
 
-    if "admin" not in account_groups(claims):
+    if VOLUNTEER_ADMIN_ACTIONS[action] not in account_permissions(claims):
         return account_response(403, {"error": "forbidden"})
     if action == "admin-volunteer-access":
         return account_response(200, {"allowed": True})
@@ -445,6 +468,7 @@ def volunteer_details(subject: str, payload: dict, action: str, access_claims: d
         name = {"first": signup.get("name")}
     if not isinstance(name, dict):
         name = {}
+    # Keep the account label for display and compatibility with older clients.
     groups = account_groups(access_claims)
     details["account_type"] = (
         "admin" if "admin" in groups else
