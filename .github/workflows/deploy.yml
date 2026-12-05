@@ -5,6 +5,7 @@ on:
     branches:
       - main # Run workflow on pushes to the main branch
   pull_request:
+  workflow_dispatch:
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -28,7 +29,7 @@ jobs:
 
   deploy:
     needs: test
-    if: github.event_name == 'push'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -87,3 +88,4 @@ jobs:
           AWS_LAMBDA_REGION: ${{ secrets.AWS_LAMBDA_REGION }}
         run: |
           aws lambda update-function-code --function-name $AWS_LAMBDA_FUNCTION_NAME --zip-file fileb://lambda.zip --region $AWS_LAMBDA_REGION
+          aws lambda wait function-updated --function-name "$AWS_LAMBDA_FUNCTION_NAME" --region "$AWS_LAMBDA_REGION"
