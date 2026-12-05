@@ -37,7 +37,9 @@ begin
                 array(select jsonb_array_elements_text(profile_changes->'event_updates')))
         on conflict (account_sub) do update set email = excluded.email,
             first_name = excluded.first_name, last_name = excluded.last_name,
-            phone = excluded.phone, event_updates = excluded.event_updates;
+            phone = excluded.phone,
+            event_updates = case when profile_changes ? 'event_updates'
+                then excluded.event_updates else volunteer_profiles.event_updates end;
 
         signup_name := jsonb_build_object(
             'first', profile_changes->>'first_name', 'last', profile_changes->>'last_name')::text;
@@ -47,11 +49,11 @@ begin
         if signup_changes is not null and signup.id is null then
             insert into public.rsvp (
                 name, contact, total, interests, network, whoami,
-                volunteer_account_sub, volunteer_account_request_id, volunteer_submission_id
+                volunteer_account_sub, volunteer_account_request_id, volunteer_submission_id, volunteer_notification
             ) values (
                 signup_name, (signup_changes->'contact') || contact_changes,
                 1, signup_changes->'interests', signup_changes->'network', '{}'::jsonb,
-                subject, request_id, gen_random_uuid()
+                subject, request_id, gen_random_uuid(), 'pending'
             ) returning * into signup;
         elsif signup.id is not null then
             update public.rsvp set name = signup_name,
@@ -66,6 +68,10 @@ begin
 
     select * into profile from public.volunteer_profiles where account_sub = subject;
     return jsonb_build_object(
+        'organizer_notification_id', case
+            when request_id = signup.volunteer_account_request_id
+                and signup.volunteer_notification in ('pending', 'sending')
+            then signup.volunteer_submission_id end,
         'profile', case when profile.account_sub is null then null else to_jsonb(profile) - 'account_sub' end,
         'signup', case when signup.id is null then null else jsonb_build_object(
             'name', signup.name, 'interests', signup.interests, 'network', signup.network,
