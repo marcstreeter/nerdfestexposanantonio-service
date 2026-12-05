@@ -273,14 +273,29 @@ def volunteer_claims(token: object, token_use: str) -> dict:
 
 def volunteer_profile_email(client: Client, subject: str, payload: dict, action: str) -> str | None:
     table = client.table("volunteer_profiles")
+    explicit_email = payload.get("email") if action == "account-volunteer-profile" else None
+    if explicit_email is not None:
+        if (
+            not isinstance(explicit_email, str)
+            or len(explicit_email.strip()) > 254
+            or not valid_signup_email(explicit_email.strip())
+        ):
+            return None
+        email = explicit_email.strip()
+        table.upsert(
+            {"account_sub": subject, "email": email},
+            on_conflict="account_sub", returning="minimal",
+        ).execute()
+        return email
+
     rows = table.select("email").eq("account_sub", subject).limit(1).execute().data
     if rows:
         return rows[0]["email"]
     if action != "account-volunteer-profile":
         return None
 
-    email = payload.get("email")
-    if email is None and payload.get("id_token"):
+    email = None
+    if payload.get("id_token"):
         claims = volunteer_claims(payload["id_token"], "id")
         if claims["sub"] != subject:
             raise jwt.InvalidTokenError("Unexpected profile subject")
