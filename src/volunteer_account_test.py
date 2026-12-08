@@ -33,6 +33,10 @@ class VolunteerAccountTests(unittest.TestCase):
 
     def respond(self, request):
         self.requests.append(request)
+        if request.url.path == "/rpc/request_account_deletion":
+            return httpx.Response(204)
+        if request.url.path == "/rpc/resolve_account_deletion_request":
+            return httpx.Response(200, json=True)
         if request.url.path == "/volunteer_profiles":
             if request.method == "GET":
                 key = request.url.params["account_sub"].removeprefix("eq.")
@@ -78,6 +82,35 @@ class VolunteerAccountTests(unittest.TestCase):
             main.DELETE_USERS,
         })
         self.assertTrue(volunteer < admin)
+
+    def test_public_deletion_request_records_only_normalized_email(self):
+        response = main.lambda_handler({"body": json.dumps({
+            "action": "account-deletion-request", "email": " Person@Example.test ",
+        })}, None)
+        self.assertEqual(response["statusCode"], 202)
+        self.assertEqual(json.loads(response["body"]), {"received": True})
+        self.assertEqual([request.url.path for request in self.requests], ["/rpc/request_account_deletion"])
+        self.assertEqual(json.loads(self.requests[0].content), {"request_email": "person@example.test"})
+
+    def test_invalid_deletion_request_is_never_saved(self):
+        for email in ("", "invalid", "x" * 250 + "@example.test"):
+            response = main.lambda_handler({"body": json.dumps({
+                "action": "account-deletion-request", "email": email,
+            })}, None)
+            self.assertEqual(response["statusCode"], 400)
+        self.assertEqual(self.requests, [])
+
+    def test_only_admin_can_record_deletion_outcome_and_rejection_requires_reason(self):
+        payload = {"id": 1, "status": "not_completed", "message": ""}
+        action = "admin-volunteer-resolve-deletion-request"
+        with patch.object(main, "volunteer_account_claims", return_value={"cognito:groups": ["volunteer"]}):
+            self.assertEqual(main.admin_volunteer({}, payload, action)["statusCode"], 403)
+        with patch.object(main, "volunteer_account_claims", return_value={"cognito:groups": ["admin"]}):
+            self.assertEqual(main.admin_volunteer({}, payload, action)["statusCode"], 400)
+            self.assertEqual(self.requests, [])
+            payload["message"] = "Ownership could not be verified"
+            self.assertEqual(main.admin_volunteer({}, payload, action)["statusCode"], 200)
+        self.assertEqual(self.requests[0].url.path, "/rpc/resolve_account_deletion_request")
 
     def test_directory_distinguishes_signup_from_assigned_role(self):
         client = Mock()
