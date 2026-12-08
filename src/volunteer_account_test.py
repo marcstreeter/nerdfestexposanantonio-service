@@ -69,7 +69,14 @@ class VolunteerAccountTests(unittest.TestCase):
         volunteer = main.account_permissions({"cognito:groups": ["volunteer"]})
         admin = main.account_permissions({"cognito:groups": ["admin"]})
         self.assertIn(main.OWN_VOLUNTEER_SIGNUP, volunteer)
-        self.assertEqual(admin - volunteer, {main.VIEW_VOLUNTEER_SIGNUPS, main.EDIT_VOLUNTEER_REVIEWS, main.VIEW_USERS, main.EDIT_USER_ROLES, main.EDIT_USER_NOTES})
+        self.assertEqual(admin - volunteer, {
+            main.VIEW_VOLUNTEER_SIGNUPS,
+            main.EDIT_VOLUNTEER_REVIEWS,
+            main.VIEW_USERS,
+            main.EDIT_USER_ROLES,
+            main.EDIT_USER_NOTES,
+            main.DELETE_USERS,
+        })
         self.assertTrue(volunteer < admin)
 
     def test_directory_distinguishes_signup_from_assigned_role(self):

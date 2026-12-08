@@ -170,6 +170,7 @@ actions scoped to the volunteer user pool ARN. See the
 
 - `cognito-idp:ListUsers`, `cognito-idp:AdminListGroupsForUser`, and `cognito-idp:AdminGetUser`
 - `cognito-idp:AdminAddUserToGroup`, `cognito-idp:AdminRemoveUserFromGroup`, and `cognito-idp:CreateGroup`
+- `cognito-idp:AdminDisableUser` and `cognito-idp:AdminDeleteUser` for account deletion
 
 Role changes appear in newly issued access tokens. Users can sign out and back
 in to refresh their permissions.

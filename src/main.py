@@ -28,9 +28,10 @@ EDIT_VOLUNTEER_REVIEWS = "edit_volunteer_reviews"
 VIEW_USERS = "view_users"
 EDIT_USER_ROLES = "edit_user_roles"
 EDIT_USER_NOTES = "edit_user_notes"
+DELETE_USERS = "delete_users"
 USER_ROLES = ("admin", "volunteer", "attendee")
 GROUP_PERMISSIONS = {
-    "admin": frozenset({VIEW_VOLUNTEER_SIGNUPS, EDIT_VOLUNTEER_REVIEWS, VIEW_USERS, EDIT_USER_ROLES, EDIT_USER_NOTES}),
+    "admin": frozenset({VIEW_VOLUNTEER_SIGNUPS, EDIT_VOLUNTEER_REVIEWS, VIEW_USERS, EDIT_USER_ROLES, EDIT_USER_NOTES, DELETE_USERS}),
 }
 VOLUNTEER_ADMIN_ACTIONS = {
     "admin-volunteer-list": VIEW_VOLUNTEER_SIGNUPS,
@@ -38,6 +39,7 @@ VOLUNTEER_ADMIN_ACTIONS = {
     "admin-volunteer-users": VIEW_USERS,
     "admin-volunteer-user-role": EDIT_USER_ROLES,
     "admin-volunteer-user-notes": EDIT_USER_NOTES,
+    "admin-volunteer-user-delete": DELETE_USERS,
 }
 
 VOLUNTEER_EMAIL_ADDRESS = "marc.alan.streeter@gmail.com"
@@ -320,6 +322,8 @@ def admin_volunteer(event: dict, payload: dict, action: str) -> dict:
             return admin_save_user_role(payload, claims)
         if action == "admin-volunteer-user-notes":
             return admin_save_user_notes(payload)
+        if action == "admin-volunteer-user-delete":
+            return admin_delete_user(payload, claims)
         if action == "admin-volunteer-list":
             cursor = payload.get("before")
             if cursor is not None and not valid_signup_id(cursor):
@@ -429,7 +433,7 @@ def admin_users(payload: dict, claims: dict) -> dict:
                 normalized = {group.lower() for group in groups}
                 user["role"] = next(role for role in USER_ROLES if role == "attendee" or role in normalized)
                 user["volunteered"] = user.pop("signup_subject") in volunteered
-                note = notes_by_subject.get(user.pop("subject"), {})
+                note = notes_by_subject.get(user["subject"], {})
                 user["pseudonym"] = note.get("pseudonym", "")
                 user["notes"] = note.get("notes", "")
 
@@ -437,7 +441,47 @@ def admin_users(payload: dict, claims: dict) -> dict:
         "users": users, "next": page.get("PaginationToken"),
         "can_edit": EDIT_USER_ROLES in account_permissions(claims),
         "can_edit_notes": EDIT_USER_NOTES in account_permissions(claims),
+        "can_delete": DELETE_USERS in account_permissions(claims),
     })
+
+
+def admin_delete_user(payload: dict, claims: dict) -> dict:
+    username, subject = payload.get("username"), payload.get("subject")
+    if not isinstance(username, str) or not 1 <= len(username) <= 128:
+        return account_response(400, {"error": "invalid_username"})
+    try:
+        if not isinstance(subject, str) or str(uuid.UUID(subject)) != subject:
+            return account_response(400, {"error": "invalid_subject"})
+    except ValueError:
+        return account_response(400, {"error": "invalid_subject"})
+    if subject == claims["sub"]:
+        return account_response(409, {"error": "own_account"})
+
+    client, pool = user_directory()
+    actor = claims.get("username")
+    if not isinstance(actor, str) or DELETE_USERS not in account_permissions({
+        "cognito:groups": list(user_groups(client, pool, actor)),
+    }):
+        return account_response(403, {"error": "forbidden"})
+    if not client.admin_get_user(UserPoolId=pool, Username=actor)["Enabled"]:
+        return account_response(403, {"error": "forbidden"})
+
+    try:
+        account = client.admin_get_user(UserPoolId=pool, Username=username)
+    except client.exceptions.UserNotFoundException:
+        return account_response(404, {"error": "user_not_found"})
+    attributes = {item["Name"]: item["Value"] for item in account.get("UserAttributes", [])}
+    if attributes.get("sub") != subject:
+        return account_response(409, {"error": "account_changed"})
+
+    membership = {"UserPoolId": pool, "Username": account["Username"]}
+    client.admin_disable_user(**membership)
+    supabase_client().rpc("delete_volunteer_account", {"target_subject": subject}).execute()
+    try:
+        client.admin_delete_user(**membership)
+    except client.exceptions.UserNotFoundException:
+        pass
+    return account_response(200, {"deleted": True})
 
 
 def admin_save_user_notes(payload: dict) -> dict:
