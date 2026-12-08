@@ -80,8 +80,29 @@ class VolunteerAccountTests(unittest.TestCase):
             main.EDIT_USER_ROLES,
             main.EDIT_USER_NOTES,
             main.DELETE_USERS,
+            main.VIEW_PAGE_ACTIVITY,
         })
         self.assertTrue(volunteer < admin)
+
+    def test_page_view_sends_only_the_page_key_to_supabase(self):
+        response = main.lambda_handler({
+            "headers": {"User-Agent": "Example browser"},
+            "requestContext": {"http": {"sourceIp": "192.0.2.1"}},
+            "body": json.dumps({"action": "record-page-view", "page": "events"}),
+        }, None)
+
+        self.assertEqual(response["statusCode"], 204)
+        self.assertEqual([request.url.path for request in self.requests], ["/rpc/record_page_view"])
+        self.assertEqual(json.loads(self.requests[0].content), {"page_key": "events"})
+
+    def test_page_view_rejects_unknown_pages_and_extra_data(self):
+        for fields in ({"page": "admin"}, {"page": "home", "id": "visitor"}):
+            with self.subTest(fields=fields):
+                response = main.lambda_handler({
+                    "body": json.dumps({"action": "record-page-view", **fields}),
+                }, None)
+                self.assertEqual(response["statusCode"], 400)
+        self.assertEqual(self.requests, [])
 
     def test_public_deletion_request_records_only_normalized_email(self):
         response = main.lambda_handler({"body": json.dumps({

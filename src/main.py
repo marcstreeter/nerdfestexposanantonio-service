@@ -4,7 +4,8 @@ import os
 import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import jwt
 from functools import lru_cache
@@ -29,11 +30,14 @@ VIEW_USERS = "view_users"
 EDIT_USER_ROLES = "edit_user_roles"
 EDIT_USER_NOTES = "edit_user_notes"
 DELETE_USERS = "delete_users"
+VIEW_PAGE_ACTIVITY = "view_page_activity"
+PUBLIC_PAGES = ("home", "events", "about", "volunteer")
 USER_ROLES = ("admin", "volunteer", "attendee")
 GROUP_PERMISSIONS = {
-    "admin": frozenset({VIEW_VOLUNTEER_SIGNUPS, EDIT_VOLUNTEER_REVIEWS, VIEW_USERS, EDIT_USER_ROLES, EDIT_USER_NOTES, DELETE_USERS}),
+    "admin": frozenset({VIEW_VOLUNTEER_SIGNUPS, EDIT_VOLUNTEER_REVIEWS, VIEW_USERS, EDIT_USER_ROLES, EDIT_USER_NOTES, DELETE_USERS, VIEW_PAGE_ACTIVITY}),
 }
 VOLUNTEER_ADMIN_ACTIONS = {
+    "admin-volunteer-page-activity": VIEW_PAGE_ACTIVITY,
     "admin-volunteer-list": VIEW_VOLUNTEER_SIGNUPS,
     "admin-volunteer-save": EDIT_VOLUNTEER_REVIEWS,
     "admin-volunteer-users": VIEW_USERS,
@@ -90,6 +94,17 @@ def lambda_handler(event, context):
         return {"statusCode": status, "body": json.dumps(result)}
 
     action = payload.get("action")
+    if action == "record-page-view":
+        page = payload.get("page")
+        if set(payload) != {"action", "page"} or page not in PUBLIC_PAGES:
+            return account_response(400, {"error": "invalid_page"})
+        try:
+            supabase_client().rpc("record_page_view", {"page_key": page}).execute()
+        except Exception:
+            logger.error("Page view could not be counted")
+            return account_response(503, {"error": "unavailable"})
+        return {"statusCode": 204}
+
     if action == "account-deletion-request":
         email = payload.get("email")
         if (
@@ -326,11 +341,15 @@ def admin_volunteer(event: dict, payload: dict, action: str) -> dict:
         users = VIEW_USERS in permissions
         if not (volunteers or users):
             return account_response(403, {"error": "forbidden"})
-        return account_response(200, {"allowed": True, "volunteers": volunteers, "users": users})
+        return account_response(200, {"allowed": True, "volunteers": volunteers, "users": users, "activity": VIEW_PAGE_ACTIVITY in permissions})
     if VOLUNTEER_ADMIN_ACTIONS[action] not in permissions:
         return account_response(403, {"error": "forbidden"})
 
     try:
+        if action == "admin-volunteer-page-activity":
+            today = datetime.now(ZoneInfo("America/Chicago")).date().isoformat()
+            rows = supabase_client().rpc("daily_page_activity", {"end_day": today}).execute().data
+            return account_response(200, {"today": today, "rows": rows})
         if action == "admin-volunteer-users":
             return admin_users(payload, claims)
         if action == "admin-volunteer-user-role":
