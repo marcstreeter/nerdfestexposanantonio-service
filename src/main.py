@@ -40,6 +40,8 @@ VOLUNTEER_ADMIN_ACTIONS = {
     "admin-volunteer-user-role": EDIT_USER_ROLES,
     "admin-volunteer-user-notes": EDIT_USER_NOTES,
     "admin-volunteer-user-delete": DELETE_USERS,
+    "admin-volunteer-deletion-requests": DELETE_USERS,
+    "admin-volunteer-resolve-deletion-request": DELETE_USERS,
 }
 
 VOLUNTEER_EMAIL_ADDRESS = "marc.alan.streeter@gmail.com"
@@ -88,6 +90,19 @@ def lambda_handler(event, context):
         return {"statusCode": status, "body": json.dumps(result)}
 
     action = payload.get("action")
+    if action == "account-deletion-request":
+        email = payload.get("email")
+        if (
+            not isinstance(email, str) or not 1 <= len(email.strip()) <= 254
+            or not valid_signup_email(email.strip())
+        ):
+            return account_response(400, {"error": "invalid_email"})
+        try:
+            supabase_client().rpc("request_account_deletion", {"request_email": email.strip().lower()}).execute()
+        except Exception:
+            logger.error("Account deletion request could not be saved")
+            return account_response(503, {"error": "unavailable"})
+        return account_response(202, {"received": True})
     if action == "admin-volunteer-access" or (isinstance(action, str) and action in VOLUNTEER_ADMIN_ACTIONS):
         return admin_volunteer(event, payload, action)
 
@@ -324,6 +339,32 @@ def admin_volunteer(event: dict, payload: dict, action: str) -> dict:
             return admin_save_user_notes(payload)
         if action == "admin-volunteer-user-delete":
             return admin_delete_user(payload, claims)
+        if action == "admin-volunteer-deletion-requests":
+            before = payload.get("before")
+            if before is not None and not valid_signup_id(before):
+                return account_response(400, {"error": "invalid_cursor"})
+            query = supabase_client().table("account_deletion_requests").select(
+                "id,email,requested_at,status,resolved_at,resolution_message",
+            )
+            if before is not None:
+                query = query.lt("id", before)
+            requests = query.order("id", desc=True).limit(51).execute().data
+            return account_response(200, {
+                "requests": requests[:50],
+                "next": requests[49]["id"] if len(requests) > 50 else None,
+            })
+        if action == "admin-volunteer-resolve-deletion-request":
+            request_id, status, message = payload.get("id"), payload.get("status"), payload.get("message")
+            if (
+                not valid_signup_id(request_id) or status not in ("completed", "not_completed")
+                or not isinstance(message, str) or len(message) > 2000
+                or (status == "not_completed" and not message.strip())
+            ):
+                return account_response(400, {"error": "invalid_resolution"})
+            resolved = supabase_client().rpc("resolve_account_deletion_request", {
+                "request_id": request_id, "resolution": status, "message": message.strip(),
+            }).execute().data
+            return account_response(200, {"saved": True}) if resolved else account_response(409, {"error": "already_resolved"})
         if action == "admin-volunteer-list":
             cursor = payload.get("before")
             if cursor is not None and not valid_signup_id(cursor):

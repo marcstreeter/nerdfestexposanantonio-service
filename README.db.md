@@ -17,6 +17,7 @@ the Lambda. Open your project from the [Supabase dashboard](https://supabase.com
 | [volunteer_admin.sql](sql/volunteer_admin.sql) | Add the private volunteer review queue and admin notes. Apply after the account and notification scripts. |
 | [admin_user_notes.sql](sql/admin_user_notes.sql) | Enable internal pseudonyms and notes for the Admin Users directory. |
 | [volunteer_account_deletion.sql](sql/volunteer_account_deletion.sql) | Enable permanent deletion of account-linked volunteer records. Apply after the admin notes and volunteer review tables. |
+| [account_deletion_requests.sql](sql/account_deletion_requests.sql) | Store public deletion requests and their admin-only resolution history. |
 | [event_alerts.sql](sql/event_alerts.sql) | Apply before enabling event alert opt-ins. |
 
 _Still finding a good place for documenting this_
