@@ -1,4 +1,6 @@
 import base64
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -10,7 +12,7 @@ from zoneinfo import ZoneInfo
 import jwt
 from functools import lru_cache
 from html import escape
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote
 
 import logging
 
@@ -70,6 +72,8 @@ REFERRAL_LABELS = {
 
 
 def lambda_handler(event, context):
+    if (event.get("queryStringParameters") or {}).get("callback") == "facebook-data-deletion":
+        return facebook_data_deletion(event)
     try:
         payload = request_payload(event)
     except (ValueError, TypeError, AttributeError):
@@ -94,6 +98,23 @@ def lambda_handler(event, context):
         return {"statusCode": status, "body": json.dumps(result)}
 
     action = payload.get("action")
+    if action == "facebook-deletion-status":
+        code = payload.get("code")
+        if not isinstance(code, str) or not re.fullmatch(r"[0-9a-f]{32}", code):
+            return account_response(404, {"error": "not_found"})
+        try:
+            rows = supabase_client().table("account_deletion_requests").select("status,resolution_message").eq(
+                "facebook_confirmation", code,
+            ).limit(1).execute().data
+        except Exception:
+            logger.error("Facebook deletion status unavailable")
+            return account_response(503, {"error": "unavailable"})
+        if not rows:
+            return account_response(404, {"error": "not_found"})
+        result = {"status": rows[0]["status"]}
+        if result["status"] == "not_completed":
+            result["reason"] = rows[0]["resolution_message"]
+        return account_response(200, result)
     if action == "record-page-view":
         page = payload.get("page")
         if set(payload) != {"action", "page"} or page not in PUBLIC_PAGES:
@@ -310,6 +331,50 @@ def account_response(status: int, body: dict) -> dict:
     }
 
 
+def facebook_data_deletion(event: dict) -> dict:
+    secret = os.getenv("FACEBOOK_APP_SECRET")
+    if not secret:
+        return account_response(503, {"error": "unavailable"})
+    try:
+        body = event.get("body") or ""
+        if not isinstance(body, str) or len(body) > 8192:
+            return account_response(400, {"error": "invalid_request"})
+        if event.get("isBase64Encoded"):
+            body = decode_base64(body)
+        values = parse_qs(body, strict_parsing=True, max_num_fields=8).get("signed_request", [])
+        if len(values) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", values[0]):
+            return account_response(400, {"error": "invalid_request"})
+        signature, encoded = values[0].split(".")
+        expected = hmac.digest(secret.encode(), encoded.encode(), "sha256")
+        expected_signature = base64.urlsafe_b64encode(expected).decode().rstrip("=")
+        if not hmac.compare_digest(signature, expected_signature):
+            return account_response(401, {"error": "invalid_signature"})
+        payload = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+        user_id = payload.get("user_id") if isinstance(payload, dict) else None
+        if (
+            not isinstance(user_id, str) or not re.fullmatch(r"[0-9]{1,32}", user_id)
+            or payload.get("algorithm") != "HMAC-SHA256"
+        ):
+            return account_response(400, {"error": "invalid_request"})
+    except (ValueError, UnicodeError):
+        return account_response(400, {"error": "invalid_request"})
+
+    try:
+        confirmation = supabase_client().rpc("request_facebook_data_deletion", {
+            "facebook_id": user_id,
+            "request_digest": hashlib.sha256(values[0].encode()).hexdigest(),
+        }).execute().data
+        if not isinstance(confirmation, str) or not re.fullmatch(r"[0-9a-f]{32}", confirmation):
+            raise ValueError("Invalid confirmation code")
+    except Exception:
+        logger.error("Facebook deletion request could not be recorded")
+        return account_response(503, {"error": "unavailable"})
+    return account_response(200, {
+        "url": f"https://www.nerdfestexpo.com/account/deletion/status/#code={confirmation}",
+        "confirmation_code": confirmation,
+    })
+
+
 def account_groups(claims: dict) -> set[str]:
     groups = claims.get("cognito:groups")
     return {group.lower() for group in groups if isinstance(group, str)} if isinstance(groups, list) else set()
@@ -363,7 +428,7 @@ def admin_volunteer(event: dict, payload: dict, action: str) -> dict:
             if before is not None and not valid_signup_id(before):
                 return account_response(400, {"error": "invalid_cursor"})
             query = supabase_client().table("account_deletion_requests").select(
-                "id,email,requested_at,status,resolved_at,resolution_message",
+                "id,email,facebook_user_id,requested_at,status,resolved_at,resolution_message",
             )
             if before is not None:
                 query = query.lt("id", before)
