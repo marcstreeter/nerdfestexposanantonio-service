@@ -174,3 +174,20 @@ actions scoped to the volunteer user pool ARN. See the
 
 Role changes appear in newly issued access tokens. Users can sign out and back
 in to refresh their permissions.
+
+### Facebook data deletion callback
+
+After applying the Facebook deletion migration and deploying both repositories,
+set the service repository's `FACEBOOK_APP_SECRET` Actions secret to the app
+secret from Meta App Settings → Basic. Deploy the Lambda after setting it.
+
+In Meta App Settings → Basic → User data deletion, select **Data deletion
+callback URL** and use the RSVP API endpoint with
+`?callback=facebook-data-deletion` appended. Nerd Fest Expo's endpoint is
+`https://bivqb6ix45.execute-api.us-west-2.amazonaws.com/nerdfest-satx-rsvp?callback=facebook-data-deletion`.
+
+Valid signed requests enter Admin → Deletion requests with the app-scoped
+Facebook ID. Match that ID to the Facebook identity in Cognito before deleting
+the account through Admin → Users, then record the outcome. Meta gets a
+confirmation code and a status link that shows the outcome and any refusal
+reason. Keep personal information and internal notes out of refusal reasons.
