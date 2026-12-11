@@ -148,6 +148,7 @@ class VolunteerNotificationTests(unittest.TestCase):
 
     def setUp(self):
         self.rows = {}
+        self.sent = []
         self.requests = []
         client = SyncPostgrestClient("https://supabase.example.test")
         client.session.close()
@@ -173,6 +174,15 @@ class VolunteerNotificationTests(unittest.TestCase):
 
     def respond(self, request):
         self.requests.append(request)
+        if request.url.path == "/rpc/record_volunteer_email":
+            record = json.loads(request.content)
+            column = {
+                "organizer_signup_notice": "volunteer_notification",
+                "volunteer_signup_confirmation": "volunteer_confirmation",
+            }[record["email_purpose"]]
+            self.rows[record["submission_id"]][column] = "sent"
+            self.sent.append(record)
+            return httpx.Response(204)
         self.assertEqual(request.url.path, "/rsvp")
         if request.method == "POST":
             entry = json.loads(request.content)
@@ -336,6 +346,9 @@ class VolunteerNotificationTests(unittest.TestCase):
 
     @patch.dict(main.os.environ, {"VOLUNTEER_CONFIRMATION_FROM": "volunteer@example.org"})
     def test_confirms_an_email_signup_once_and_skips_phone_only_signups(self):
+        self.email.send_email.side_effect = [
+            {"MessageId": "organizer"}, {"MessageId": "confirmation"}, {"MessageId": "phone-organizer"},
+        ]
         self.assertEqual(self.submit()[0], 200)
         self.assertEqual(self.submit()[0], 200)
         self.assertEqual(self.rows[self.submission_id]["volunteer_confirmation"], "sent")
@@ -344,9 +357,16 @@ class VolunteerNotificationTests(unittest.TestCase):
         self.assertEqual(confirmation["FromEmailAddress"], "volunteer@example.org")
         self.assertEqual(confirmation["Destination"], {"ToAddresses": ["jo@example.test"]})
         text = confirmation["Content"]["Simple"]["Body"]["Text"]["Data"]
-        self.assertIn("Thanks for signing up", text)
-        self.assertIn("will be in touch", text)
-        self.assertIn("Not spam", text)
+        self.assertIn("Thanks for sending a request", text)
+        self.assertIn("within 72 hours", text)
+        self.assertIn(main.VOLUNTEER_ACCOUNT_URL, text)
+        self.assertIn("reply to this email", text)
+        self.assertEqual(self.sent, [
+            {"submission_id": self.submission_id, "email_purpose": "organizer_signup_notice",
+             "recipient": main.VOLUNTEER_EMAIL_ADDRESS, "message_id": "organizer"},
+            {"submission_id": self.submission_id, "email_purpose": "volunteer_signup_confirmation",
+             "recipient": "jo@example.test", "message_id": "confirmation"},
+        ])
         self.assertEqual(self.submit(
             volunteer_submission_id=None,
             rsvp_contact={"signup_type": "volunteer", "phone": "2105550123", "email": ""},
@@ -545,23 +565,31 @@ class VolunteerSignupDetailsTests(unittest.TestCase):
         self.assertEqual(details["signup"]["contact"]["comment"], "Notes")
         client.rpc.assert_called_once_with("volunteer_signup_details", {"subject": self.subject})
 
-    def test_new_signed_in_signup_emails_organizer_without_event_preferences(self):
+    def test_new_signed_in_signup_sends_both_emails_without_event_preferences(self):
         client = Mock()
         email = Mock()
-        email.send_email.return_value = {"MessageId": "organizer-message"}
+        email.send_email.side_effect = [{"MessageId": "organizer-message"}, {"MessageId": "confirmation-message"}]
         submission_id = "4f5e82bb-f458-4676-9a6d-592d98fd8155"
         signup = {
             "name": '{"first":"Alex","last":"Example"}',
             "contact": {"email": "alex@example.test", "signup_type": "volunteer"},
-            "interests": [], "network": {},
+            "interests": [], "network": {}, "volunteer_account_sub": self.subject,
         }
-        client.rpc.return_value.execute.side_effect = [
-            SimpleNamespace(data={"profile": None, "signup": signup, "organizer_notification_id": submission_id}),
+        detail_rpc = Mock()
+        audit_rpc = Mock()
+        client.rpc.side_effect = lambda name, params: {
+            "volunteer_signup_details": detail_rpc,
+            "record_volunteer_email": audit_rpc,
+        }[name]
+        detail_rpc.execute.side_effect = [
+            SimpleNamespace(data={"profile": None, "signup": signup, "organizer_notification_id": submission_id,
+                                  "confirmation_id": submission_id}),
             SimpleNamespace(data={"profile": None, "signup": signup, "organizer_notification_id": None}),
         ]
         table = client.table.return_value
         pending_claim = table.update.return_value.eq.return_value.eq.return_value
         pending_claim.execute.return_value.data = [signup]
+        pending_claim.eq.return_value.execute.return_value.data = [signup]
         request = {
             "action": "account-volunteer-save-signup",
             "profile": {
@@ -574,7 +602,7 @@ class VolunteerSignupDetailsTests(unittest.TestCase):
             "rsvp_network": {},
         }
         with (
-            patch.dict("os.environ", {"VOLUNTEER_CONFIRMATION_FROM": ""}),
+            patch.dict("os.environ", {"VOLUNTEER_CONFIRMATION_FROM": "volunteer@example.org"}),
             patch.object(main, "volunteer_account_claims", return_value={"sub": self.subject}),
             patch.object(main, "supabase_client", return_value=client),
             patch.object(main, "volunteer_email_client", return_value=email),
@@ -582,14 +610,18 @@ class VolunteerSignupDetailsTests(unittest.TestCase):
             for _ in range(2):
                 response = main.lambda_handler(request, None)
                 self.assertEqual(response["statusCode"], 200)
-                self.assertNotIn("organizer_notification_id", json.loads(response["body"]))
+                details = json.loads(response["body"])
+                self.assertNotIn("organizer_notification_id", details)
+                self.assertNotIn("confirmation_id", details)
         params = client.rpc.call_args.args[1]
         self.assertIs(params["signup_changes"]["contact"]["signup_notifications"], False)
         self.assertNotIn("event_updates", params["profile_changes"])
-        email.send_email.assert_called_once()
-        self.assertEqual(email.send_email.call_args.kwargs["Destination"], {
-            "ToAddresses": [main.VOLUNTEER_EMAIL_ADDRESS],
-        })
+        self.assertEqual(email.send_email.call_count, 2)
+        organizer, confirmation = email.send_email.call_args_list
+        self.assertEqual(organizer.kwargs["Destination"], {"ToAddresses": [main.VOLUNTEER_EMAIL_ADDRESS]})
+        self.assertEqual(confirmation.kwargs["Destination"], {"ToAddresses": ["alex@example.test"]})
+        self.assertIn("sign in to your volunteer account", confirmation.kwargs["Content"]["Simple"]["Body"]["Text"]["Data"])
+        self.assertEqual(audit_rpc.execute.call_count, 2)
 
     def test_contact_save_validates_channels_and_normalizes_phone(self):
         client = Mock()

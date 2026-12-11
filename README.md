@@ -46,17 +46,20 @@ so the site can retry it. `VolunteerEmailsAreRequiredTests` in
 `src/main_test.py` guards this, and the deploy waits for the tests.
 
 1. Verify `marc.alan.streeter@gmail.com` in Amazon SES in the Lambda's region.
-   It is both the sender and the recipient.
-2. Grant the Lambda execution role `ses:SendEmail` scoped to that sender and
-   recipient (the role's `VolunteerSignupEmail` inline policy). Keep the Lambda
-   timeout at 20 seconds to allow for the Supabase requests and the email call.
+   It is the sender for both emails and the recipient of the organizer notice.
+2. Grant the Lambda execution role `ses:SendEmail` for the verified sender
+   identity. The confirmation permission must allow volunteer recipients.
+3. Apply the email history and volunteer signup SQL in [README.db.md](README.db.md)
+   before deploying.
+4. Set the GitHub Actions repository variable `VOLUNTEER_CONFIRMATION_FROM`
+   to the verified SES address. The deploy workflow passes it to Lambda.
+   Enable [SES production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html)
+   in the Lambda region to reach unverified addresses.
 
-Confirmation emails to volunteers are optional. Set `VOLUNTEER_CONFIRMATION_FROM`
-on the Lambda to a verified SES address, grant `ses:SendEmail` for that sender to
-any recipient, and request
-[SES production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html)
-to reach unverified addresses. The deploy workflow currently sets the Lambda's
-environment to the Supabase variables only, so add it there too.
+Confirmations thank volunteers for their request, give a 72-hour response
+estimate, and link to volunteer account settings. Guest confirmations also
+explain how to request changes by replying. Phone-only signups still notify
+the organizer.
 
 The organizer email includes a formatted summary, the signup reference, and
 links to the CloudWatch log stream and log group.

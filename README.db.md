@@ -16,7 +16,8 @@ the Lambda. Open your project from the [Supabase dashboard](https://supabase.com
 | [volunteer_signup_details.sql](sql/volunteer_signup_details.sql) | Add shared contact details and enable editing the latest account signup. |
 | [volunteer_admin.sql](sql/volunteer_admin.sql) | Add the private volunteer review queue and admin notes. Apply after the account and notification scripts. |
 | [admin_user_notes.sql](sql/admin_user_notes.sql) | Enable internal pseudonyms and notes for the Admin Users directory. |
-| [volunteer_account_deletion.sql](sql/volunteer_account_deletion.sql) | Enable permanent deletion of account-linked volunteer records. Apply after the admin notes and volunteer review tables. |
+| [volunteer_email_log.sql](sql/volunteer_email_log.sql) | Record SES-accepted organizer notices and volunteer confirmations. Apply after the notification script. |
+| [volunteer_account_deletion.sql](sql/volunteer_account_deletion.sql) | Enable permanent deletion of account-linked volunteer records. Apply after the admin notes, volunteer review, and volunteer email log tables. |
 | [account_deletion_requests.sql](sql/account_deletion_requests.sql) | Store public deletion requests and their admin-only resolution history. |
 | [event_alerts.sql](sql/event_alerts.sql) | Apply before enabling event alert opt-ins. |
 
@@ -134,14 +135,26 @@ deploying the Lambda. The service uses its `volunteer_submission_id` column to
 deduplicate retried volunteer signups. Filter for non-null submission IDs to
 find volunteer signups.
 
-A volunteer row's `volunteer_notification` starts as `pending`. The Lambda
-claims it as `sending` and marks it `sent` when SES accepts the organizer email.
-A definite SES rejection returns it to `pending`, so the site's retry with the
-same `volunteer_submission_id` sends it. For a row left in `sending`, search
-CloudWatch for that ID: set it to `sent` if SES accepted the message, or to
-`pending` and retry if it wasn't sent. `volunteer_confirmation` tracks the
-optional confirmation to the volunteer the same way; its failure leaves the
-signup registered.
+On an existing database, apply the updated
+[volunteer_signup_details.sql](sql/volunteer_signup_details.sql), then apply
+[volunteer_email_log.sql](sql/volunteer_email_log.sql) and reapply
+[volunteer_account_deletion.sql](sql/volunteer_account_deletion.sql) before
+deploying the Lambda.
+
+Use **Table Editor → volunteer_email_log** to view email purpose, recipient,
+UTC send time, Cognito subject (empty for guests), and the SES message ID.
+Rows are recorded when SES accepts a message. The log starts at deployment
+and access is restricted to server credentials and database administrators.
+Account deletion removes the associated email history.
+
+A message is claimed as `sending` before calling SES. Recording the message
+and marking it `sent` share one database transaction. A definite rejection
+returns the message to `pending` for a retry with the same submission ID.
+An uncertain outcome stays in `sending` so a retry cannot send a duplicate.
+Use the submission ID to check CloudWatch and SES before reconciling it. If
+SES accepted it and CloudWatch contains its message ID, use the
+`record_volunteer_email` RPC with the original recipient. Confirmation
+failures leave the signup registered.
 
 The `reservation-exists` action accepts an opaque `reservation_id` and a
 `kind` of `attendee` or `volunteer`. The browser keeps the ID after signup.

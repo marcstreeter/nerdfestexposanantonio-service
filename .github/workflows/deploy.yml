@@ -72,8 +72,9 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           COGNITO_ISSUER: ${{ vars.PUBLIC_COGNITO_ISSUER }}
           COGNITO_CLIENT_ID: ${{ vars.PUBLIC_COGNITO_CLIENT_ID }}
+          VOLUNTEER_CONFIRMATION_FROM: ${{ vars.VOLUNTEER_CONFIRMATION_FROM }}
         run: |
-          lambda_env=$(jq -cn '{Variables: {SUPABASE_URL: env.SUPABASE_URL, SUPABASE_KEY: env.SUPABASE_KEY, COGNITO_ISSUER: env.COGNITO_ISSUER, COGNITO_CLIENT_ID: env.COGNITO_CLIENT_ID} | with_entries(select(.value != ""))}')
+          lambda_env=$(jq -cn '{Variables: {SUPABASE_URL: env.SUPABASE_URL, SUPABASE_KEY: env.SUPABASE_KEY, COGNITO_ISSUER: env.COGNITO_ISSUER, COGNITO_CLIENT_ID: env.COGNITO_CLIENT_ID, VOLUNTEER_CONFIRMATION_FROM: env.VOLUNTEER_CONFIRMATION_FROM} | with_entries(select(.value != ""))}')
           aws lambda update-function-configuration \
             --function-name $AWS_LAMBDA_FUNCTION_NAME \
             --environment "$lambda_env" \

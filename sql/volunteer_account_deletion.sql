@@ -51,6 +51,7 @@ begin
     insert into public.deleted_volunteer_accounts
     values (sha256(convert_to(target_subject::text, 'UTF8'))) on conflict do nothing;
 
+    delete from public.volunteer_email_log where cognito_subject = target_subject;
     delete from public.rsvp where volunteer_account_sub = target_subject;
     delete from public.volunteer_profiles where account_sub = target_subject;
     delete from public.admin_user_notes where account_subject = target_subject::text;
