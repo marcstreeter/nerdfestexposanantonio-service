@@ -119,7 +119,7 @@ def lambda_handler(event, context):
 
     account_sub = None
     details_actions = ("account-volunteer-details", "account-volunteer-save-profile", "account-volunteer-save-signup")
-    if action in ("account-volunteer-submit", "account-volunteer-list", "account-volunteer-profile", *details_actions):
+    if action in ("account-volunteer-submit", "account-volunteer-list", "account-volunteer-profile", "account-delete", *details_actions):
         try:
             claims = volunteer_account_claims(event)
             account_sub = claims["sub"]
@@ -131,6 +131,13 @@ def lambda_handler(event, context):
 
         if OWN_VOLUNTEER_SIGNUP not in account_permissions(claims):
             return account_response(403, {"error": "forbidden"})
+
+        if action == "account-delete":
+            try:
+                return delete_own_account(payload, claims)
+            except Exception:
+                logger.error("Self-service account deletion could not be completed")
+                return account_response(503, {"error": "unavailable"})
 
         if action in details_actions:
             try:
@@ -525,7 +532,33 @@ def admin_delete_user(payload: dict, claims: dict) -> dict:
     if attributes.get("sub") != subject:
         return account_response(409, {"error": "account_changed"})
 
-    membership = {"UserPoolId": pool, "Username": account["Username"]}
+    return delete_volunteer_account(client, pool, account["Username"], subject)
+
+
+def delete_own_account(payload: dict, claims: dict) -> dict:
+    confirmation = payload.get("confirmation")
+    username = claims.get("username")
+    if not isinstance(confirmation, str) or not isinstance(username, str):
+        return account_response(400, {"error": "invalid_confirmation"})
+
+    client, pool = user_directory()
+    try:
+        account = client.admin_get_user(UserPoolId=pool, Username=username)
+    except client.exceptions.UserNotFoundException:
+        return account_response(404, {"error": "user_not_found"})
+    attributes = {item["Name"]: item["Value"] for item in account.get("UserAttributes", [])}
+    subject = claims["sub"]
+    if attributes.get("sub") != subject:
+        return account_response(409, {"error": "account_changed"})
+    email = attributes.get("email")
+    if not email or confirmation != f"Delete the account {email}":
+        return account_response(400, {"error": "invalid_confirmation"})
+
+    return delete_volunteer_account(client, pool, account["Username"], subject)
+
+
+def delete_volunteer_account(client, pool: str, username: str, subject: str) -> dict:
+    membership = {"UserPoolId": pool, "Username": username}
     client.admin_disable_user(**membership)
     supabase_client().rpc("delete_volunteer_account", {"target_subject": subject}).execute()
     try:

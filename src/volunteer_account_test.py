@@ -35,7 +35,7 @@ class VolunteerAccountTests(unittest.TestCase):
 
     def respond(self, request):
         self.requests.append(request)
-        if request.url.path == "/rpc/request_account_deletion":
+        if request.url.path in ("/rpc/request_account_deletion", "/rpc/delete_volunteer_account"):
             return httpx.Response(204)
         if request.url.path == "/rpc/request_account_deletion_with_confirmation":
             claim, self.deletion_claim = self.deletion_claim, None
@@ -110,6 +110,46 @@ class VolunteerAccountTests(unittest.TestCase):
                 }, None)
                 self.assertEqual(response["statusCode"], 400)
         self.assertEqual(self.requests, [])
+
+    def test_self_service_deletion_requires_authentication(self):
+        response = main.lambda_handler({
+            "body": json.dumps({"action": "account-delete", "confirmation": "Delete the account person@example.test"}),
+        }, None)
+        self.assertEqual(response["statusCode"], 401)
+        self.assertEqual(self.requests, [])
+
+    def test_self_service_deletion_checks_phrase_and_uses_token_identity(self):
+        directory = Mock()
+        directory.admin_get_user.return_value = {
+            "Username": "signed-in-user",
+            "UserAttributes": [
+                {"Name": "sub", "Value": self.visitor},
+                {"Name": "email", "Value": "person@example.test"},
+            ],
+        }
+        claims = {"sub": self.visitor, "username": "signed-in-user"}
+        payload = {"action": "account-delete", "username": "another-user"}
+        with (
+            patch.object(main, "volunteer_account_claims", return_value=claims),
+            patch.object(main, "user_directory", return_value=(directory, "pool")),
+        ):
+            payload["confirmation"] = "Delete the account someone-else@example.test"
+            response = main.lambda_handler({"body": json.dumps(payload)}, None)
+            self.assertEqual(response["statusCode"], 400)
+            directory.admin_disable_user.assert_not_called()
+            directory.admin_delete_user.assert_not_called()
+            self.assertEqual(self.requests, [])
+
+            payload["confirmation"] = "Delete the account person@example.test"
+            response = main.lambda_handler({"body": json.dumps(payload)}, None)
+
+        self.assertEqual(response["statusCode"], 200)
+        self.assertEqual(json.loads(response["body"]), {"deleted": True})
+        directory.admin_get_user.assert_called_with(UserPoolId="pool", Username="signed-in-user")
+        directory.admin_disable_user.assert_called_once_with(UserPoolId="pool", Username="signed-in-user")
+        directory.admin_delete_user.assert_called_once_with(UserPoolId="pool", Username="signed-in-user")
+        self.assertEqual([request.url.path for request in self.requests], ["/rpc/delete_volunteer_account"])
+        self.assertEqual(json.loads(self.requests[0].content), {"target_subject": self.visitor})
 
     @patch.dict("os.environ", {"VOLUNTEER_ACCOUNT_CONFIRMATION_FROM": ""})
     def test_public_deletion_request_records_only_normalized_email(self):
