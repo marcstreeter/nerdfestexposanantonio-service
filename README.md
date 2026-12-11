@@ -57,7 +57,7 @@ so the site can retry it. `VolunteerEmailsAreRequiredTests` in
    in the Lambda region to reach unverified addresses.
 
 Confirmations thank volunteers for their request, give a 72-hour response
-estimate, and link to volunteer account settings. The public site uses account-linked signups. Phone-only signups still notify
+estimate, and link to the saved volunteer signup. The public site uses account-linked signups. Phone-only signups still notify
 the organizer. The legacy guest API has a separate sender setting
 (`VOLUNTEER_CONFIRMATION_FROM`), which production leaves unset.
 
