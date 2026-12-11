@@ -330,7 +330,7 @@ class VolunteerAccountTests(unittest.TestCase):
             write = self.requests[-2]
             entry = json.loads(write.content)
             self.assertEqual(entry["volunteer_notification"], "pending")
-            self.assertNotIn("volunteer_confirmation", entry)
+            self.assertEqual(entry["volunteer_confirmation"], "pending")
             self.assertEqual(notify.call_args.args[1], entry["volunteer_submission_id"])
             self.assertEqual(entry["volunteer_account_sub"], self.visitor)
             self.assertEqual(entry["volunteer_account_request_id"], other_account)

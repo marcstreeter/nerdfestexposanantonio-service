@@ -49,11 +49,13 @@ begin
         if signup_changes is not null and signup.id is null then
             insert into public.rsvp (
                 name, contact, total, interests, network, whoami,
-                volunteer_account_sub, volunteer_account_request_id, volunteer_submission_id, volunteer_notification
+                volunteer_account_sub, volunteer_account_request_id, volunteer_submission_id,
+                volunteer_notification, volunteer_confirmation
             ) values (
                 signup_name, (signup_changes->'contact') || contact_changes,
                 1, signup_changes->'interests', signup_changes->'network', '{}'::jsonb,
-                subject, request_id, gen_random_uuid(), 'pending'
+                subject, request_id, gen_random_uuid(), 'pending',
+                case when nullif(profile_changes->>'email', '') is not null then 'pending' end
             ) returning * into signup;
         elsif signup.id is not null then
             update public.rsvp set name = signup_name,
@@ -71,6 +73,10 @@ begin
         'organizer_notification_id', case
             when request_id = signup.volunteer_account_request_id
                 and signup.volunteer_notification in ('pending', 'sending')
+            then signup.volunteer_submission_id end,
+        'confirmation_id', case
+            when request_id = signup.volunteer_account_request_id
+                and signup.volunteer_confirmation = 'pending'
             then signup.volunteer_submission_id end,
         'profile', case when profile.account_sub is null then null else to_jsonb(profile) - 'account_sub' end,
         'signup', case when signup.id is null then null else jsonb_build_object(

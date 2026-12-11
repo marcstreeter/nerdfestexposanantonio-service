@@ -49,6 +49,7 @@ VOLUNTEER_ADMIN_ACTIONS = {
 }
 
 VOLUNTEER_EMAIL_ADDRESS = "marc.alan.streeter@gmail.com"
+VOLUNTEER_ACCOUNT_URL = "https://www.nerdfestexpo.com/volunteer/account/"
 EVENT_ID = re.compile(r"[0-9]{4}-[a-z0-9]+(?:-[a-z0-9]+)*")
 EMAIL_ADDRESS = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
 CONTACT_KEYS = {"email": "email", "sms": "phone"}
@@ -228,6 +229,8 @@ def lambda_handler(event, context):
             return account_response(400, {"error": "contact_required"})
         entry["volunteer_submission_id"] = str(uuid.uuid4())
         entry["volunteer_notification"] = "pending"
+        if valid_signup_email(contact.get("email")):
+            entry["volunteer_confirmation"] = "pending"
         try:
             table = supabase_client().table("rsvp")
             table.upsert(
@@ -250,6 +253,7 @@ def lambda_handler(event, context):
         except Exception:
             logger.error("Account signup could not be saved")
             return account_response(503, {"error": "unavailable"})
+        confirm_volunteer_signup(saved["volunteer_submission_id"], account_linked=True)
         return account_response(200, {"registered": True})
 
     interests = entry["interests"]
@@ -283,15 +287,7 @@ def lambda_handler(event, context):
             complete = False
         if not complete:
             return {"statusCode": 503, "body": json.dumps({"error": "notification_unavailable"})}
-        if confirmation_from and email and email.strip():
-            try:
-                send_volunteer_confirmation(submission_id, confirmation_from)
-            except Exception as error:
-                logger.error(
-                    "Volunteer confirmation failed submission_id=%s error=%s",
-                    submission_id,
-                    type(error).__name__,
-                )
+        confirm_volunteer_signup(submission_id)
         return {"statusCode": 200, "body": json.dumps({"registered": True})}
 
     try:
@@ -733,8 +729,11 @@ def volunteer_details(subject: str, payload: dict, action: str, access_claims: d
     client = supabase_client()
     details = client.rpc("volunteer_signup_details", params).execute().data
     notification_id = details.pop("organizer_notification_id", None)
+    confirmation_id = details.pop("confirmation_id", None)
     if notification_id and not send_organizer_notification(client.table("rsvp"), notification_id, context):
         raise RuntimeError("Organizer notification has not completed")
+    if confirmation_id:
+        confirm_volunteer_signup(confirmation_id, account_linked=True)
     signup = details["signup"] or {}
     contact = signup.get("contact") or {}
     try:
@@ -984,10 +983,31 @@ def send_organizer_notification(table, submission_id: str, context) -> bool:
 
     logger.info("Volunteer email accepted submission_id=%s request_id=%s message_id=%s",
                 submission_id, request_id, message["MessageId"])
-    table.update({"volunteer_notification": "sent"}).eq(
-        "volunteer_submission_id", submission_id
-    ).execute()
+    record_volunteer_email(
+        submission_id, "organizer_signup_notice", VOLUNTEER_EMAIL_ADDRESS, message["MessageId"]
+    )
     return True
+
+
+def record_volunteer_email(submission_id: str, purpose: str, recipient: str, message_id: str) -> None:
+    supabase_client().rpc("record_volunteer_email", {
+        "submission_id": submission_id,
+        "email_purpose": purpose,
+        "recipient": recipient,
+        "message_id": message_id,
+    }).execute()
+
+
+def confirm_volunteer_signup(submission_id: str, *, account_linked: bool = False) -> None:
+    sender_variable = "VOLUNTEER_ACCOUNT_CONFIRMATION_FROM" if account_linked else "VOLUNTEER_CONFIRMATION_FROM"
+    sender = os.getenv(sender_variable, "").strip()
+    if not sender:
+        return
+    try:
+        send_volunteer_confirmation(submission_id, sender)
+    except Exception as error:
+        logger.error("Volunteer confirmation failed submission_id=%s error=%s",
+                     submission_id, type(error).__name__)
 
 
 def send_volunteer_confirmation(submission_id: str, sender: str) -> None:
@@ -1004,19 +1024,31 @@ def send_volunteer_confirmation(submission_id: str, sender: str) -> None:
     if not claimed:
         return
 
-    recipient = claimed[0]["contact"]["email"].strip()
+    entry = claimed[0]
+    email = entry["contact"].get("email")
+    if not valid_signup_email(email):
+        signup.update({"volunteer_confirmation": "pending"}).eq(
+            "volunteer_submission_id", submission_id
+        ).execute()
+        return
+    recipient = email.strip()
+    update_instructions = (
+        f"To update your request, sign in to your volunteer account:\n{VOLUNTEER_ACCOUNT_URL}"
+        if entry.get("volunteer_account_sub")
+        else f"You can visit the volunteer account page here:\n{VOLUNTEER_ACCOUNT_URL}\n"
+             "If you signed up without an account, reply to this email to request changes."
+    )
     try:
         message = volunteer_email_client().send_email(
             FromEmailAddress=sender,
             Destination={"ToAddresses": [recipient]},
             Content={"Simple": {
-                "Subject": {"Data": "Thanks for volunteering at Nerd Fest + Expo!", "Charset": "UTF-8"},
+                "Subject": {"Data": "We received your Nerd Fest + Expo volunteer request", "Charset": "UTF-8"},
                 "Body": {"Text": {
                     "Data": (
-                        "Thanks for signing up to volunteer at Nerd Fest + Expo!\n\n"
-                        "We’ve received your signup and will be in touch about next steps.\n\n"
-                        "If this message landed in your spam or junk folder, please mark it as "
-                        "“Not spam” so you’re more likely to see our volunteer updates.\n\n"
+                        "Thanks for sending a request to volunteer at Nerd Fest + Expo!\n\n"
+                        "We’ll review your request and expect to get back to you within 72 hours.\n\n"
+                        f"{update_instructions}\n\n"
                         "Thanks,\nThe Nerd Fest + Expo team"
                     ),
                     "Charset": "UTF-8",
@@ -1043,9 +1075,9 @@ def send_volunteer_confirmation(submission_id: str, sender: str) -> None:
         submission_id,
         message["MessageId"],
     )
-    signup.update({"volunteer_confirmation": "sent"}).eq(
-        "volunteer_submission_id", submission_id
-    ).execute()
+    record_volunteer_email(
+        submission_id, "volunteer_signup_confirmation", recipient, message["MessageId"]
+    )
 
 
 @lru_cache(maxsize=1)
