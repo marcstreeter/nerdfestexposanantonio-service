@@ -61,6 +61,10 @@ estimate, and link to the saved volunteer signup. The public site uses account-l
 the organizer. The legacy guest API has a separate sender setting
 (`VOLUNTEER_CONFIRMATION_FROM`), which production leaves unset.
 
+After a signed-in user deletes their account from Settings, Lambda uses the same
+sender to confirm the completed deletion by email. Delivery errors are logged in
+CloudWatch, and the site still signs the user out after the account is deleted.
+
 The organizer email includes a formatted summary, the signup reference, and
 links to the CloudWatch log stream and log group.
 

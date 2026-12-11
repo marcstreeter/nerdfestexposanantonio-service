@@ -118,7 +118,8 @@ class VolunteerAccountTests(unittest.TestCase):
         self.assertEqual(response["statusCode"], 401)
         self.assertEqual(self.requests, [])
 
-    def test_self_service_deletion_checks_phrase_and_uses_token_identity(self):
+    @patch.dict("os.environ", {"VOLUNTEER_ACCOUNT_CONFIRMATION_FROM": "sender@example.test"})
+    def test_self_service_deletion_checks_phrase_and_emails_the_deleted_account(self):
         directory = Mock()
         directory.admin_get_user.return_value = {
             "Username": "signed-in-user",
@@ -132,24 +133,61 @@ class VolunteerAccountTests(unittest.TestCase):
         with (
             patch.object(main, "volunteer_account_claims", return_value=claims),
             patch.object(main, "user_directory", return_value=(directory, "pool")),
+            patch.object(main, "volunteer_email_client") as email_client,
         ):
+            send = email_client.return_value.send_email
+
+            def accept_email(**_):
+                directory.admin_delete_user.assert_called_once()
+                self.assertEqual(self.requests[-1].url.path, "/rpc/delete_volunteer_account")
+                return {"MessageId": "account-deleted"}
+
+            send.side_effect = accept_email
             payload["confirmation"] = "Delete the account someone-else@example.test"
             response = main.lambda_handler({"body": json.dumps(payload)}, None)
             self.assertEqual(response["statusCode"], 400)
             directory.admin_disable_user.assert_not_called()
             directory.admin_delete_user.assert_not_called()
             self.assertEqual(self.requests, [])
+            send.assert_not_called()
 
             payload["confirmation"] = "Delete my account"
             response = main.lambda_handler({"body": json.dumps(payload)}, None)
 
         self.assertEqual(response["statusCode"], 200)
         self.assertEqual(json.loads(response["body"]), {"deleted": True})
+        send.assert_called_once()
+        self.assertEqual(send.call_args.kwargs["Destination"], {"ToAddresses": ["person@example.test"]})
+        self.assertIn("has been deleted", send.call_args.kwargs["Content"]["Simple"]["Subject"]["Data"])
         directory.admin_get_user.assert_called_with(UserPoolId="pool", Username="signed-in-user")
         directory.admin_disable_user.assert_called_once_with(UserPoolId="pool", Username="signed-in-user")
         directory.admin_delete_user.assert_called_once_with(UserPoolId="pool", Username="signed-in-user")
         self.assertEqual([request.url.path for request in self.requests], ["/rpc/delete_volunteer_account"])
         self.assertEqual(json.loads(self.requests[0].content), {"target_subject": self.visitor})
+
+    @patch.dict("os.environ", {"VOLUNTEER_ACCOUNT_CONFIRMATION_FROM": "sender@example.test"})
+    def test_failed_email_does_not_turn_completed_deletion_into_an_error(self):
+        directory = Mock()
+        directory.admin_get_user.return_value = {
+            "Username": "signed-in-user",
+            "UserAttributes": [
+                {"Name": "sub", "Value": self.visitor},
+                {"Name": "email", "Value": "person@example.test"},
+            ],
+        }
+        with (
+            patch.object(main, "user_directory", return_value=(directory, "pool")),
+            patch.object(main, "volunteer_email_client") as email_client,
+        ):
+            email_client.return_value.send_email.side_effect = TimeoutError()
+            response = main.delete_own_account(
+                {"confirmation": "Delete my account"},
+                {"sub": self.visitor, "username": "signed-in-user"},
+            )
+
+        directory.admin_delete_user.assert_called_once()
+        self.assertEqual(response["statusCode"], 200)
+        self.assertEqual(json.loads(response["body"]), {"deleted": True})
 
     @patch.dict("os.environ", {"VOLUNTEER_ACCOUNT_CONFIRMATION_FROM": ""})
     def test_public_deletion_request_records_only_normalized_email(self):
