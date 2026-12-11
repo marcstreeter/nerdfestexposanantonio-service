@@ -113,12 +113,7 @@ def lambda_handler(event, context):
             or not valid_signup_email(email.strip())
         ):
             return account_response(400, {"error": "invalid_email"})
-        try:
-            supabase_client().rpc("request_account_deletion", {"request_email": email.strip().lower()}).execute()
-        except Exception:
-            logger.error("Account deletion request could not be saved")
-            return account_response(503, {"error": "unavailable"})
-        return account_response(202, {"received": True})
+        return receive_account_deletion_request(email.strip().lower())
     if action == "admin-volunteer-access" or (isinstance(action, str) and action in VOLUNTEER_ADMIN_ACTIONS):
         return admin_volunteer(event, payload, action)
 
@@ -998,6 +993,62 @@ def record_volunteer_email(submission_id: str, purpose: str, recipient: str, mes
     }).execute()
 
 
+def receive_account_deletion_request(recipient: str) -> dict:
+    sender = os.getenv("VOLUNTEER_ACCOUNT_CONFIRMATION_FROM", "").strip()
+    action = "request_account_deletion_with_confirmation" if sender else "request_account_deletion"
+    try:
+        client = supabase_client()
+        request_id = client.rpc(action, {"request_email": recipient}).execute().data
+    except Exception:
+        logger.error("Account deletion request could not be saved")
+        return account_response(503, {"error": "unavailable"})
+
+    if sender and isinstance(request_id, int):
+        try:
+            send_account_deletion_confirmation(client, request_id, sender, recipient)
+        except Exception as error:
+            logger.error("Account deletion confirmation failed request_id=%s error=%s",
+                         request_id, type(error).__name__)
+    return account_response(202, {"received": True})
+
+
+def send_account_deletion_confirmation(client, request_id: int, sender: str, recipient: str) -> None:
+    from botocore.exceptions import ClientError, NoCredentialsError
+
+    try:
+        message = volunteer_email_client().send_email(
+            FromEmailAddress=sender,
+            Destination={"ToAddresses": [recipient]},
+            Content={"Simple": {
+                "Subject": {"Data": "We received your Nerd Fest Expo account deletion request", "Charset": "UTF-8"},
+                "Body": {"Text": {
+                    "Data": (
+                        "We received a Nerd Fest Expo account deletion request for this email address. "
+                        "We’ve started the process of removing the account and the data associated with it. "
+                        "We’ll review the request before completing the deletion.\n\n"
+                        "If you didn’t submit this request, please reply to this email.\n\n"
+                        "The Nerd Fest Expo team"
+                    ),
+                    "Charset": "UTF-8",
+                }},
+            }},
+        )
+    except (ClientError, NoCredentialsError) as error:
+        if isinstance(error, NoCredentialsError) or (
+            400 <= error.response["ResponseMetadata"]["HTTPStatusCode"] < 500
+        ):
+            client.rpc("finish_account_deletion_confirmation", {
+                "request_id": request_id, "message_id": None,
+            }).execute()
+        raise
+
+    logger.info("Account deletion confirmation accepted request_id=%s message_id=%s",
+                request_id, message["MessageId"])
+    client.rpc("finish_account_deletion_confirmation", {
+        "request_id": request_id, "message_id": message["MessageId"],
+    }).execute()
+
+
 def confirm_volunteer_signup(submission_id: str, *, account_linked: bool = False) -> None:
     sender_variable = "VOLUNTEER_ACCOUNT_CONFIRMATION_FROM" if account_linked else "VOLUNTEER_CONFIRMATION_FROM"
     sender = os.getenv(sender_variable, "").strip()
@@ -1043,13 +1094,13 @@ def send_volunteer_confirmation(submission_id: str, sender: str) -> None:
             FromEmailAddress=sender,
             Destination={"ToAddresses": [recipient]},
             Content={"Simple": {
-                "Subject": {"Data": "We received your Nerd Fest + Expo volunteer request", "Charset": "UTF-8"},
+                "Subject": {"Data": "We received your Nerd Fest Expo volunteer request", "Charset": "UTF-8"},
                 "Body": {"Text": {
                     "Data": (
-                        "Thanks for sending a request to volunteer at Nerd Fest + Expo!\n\n"
+                        "Thanks for sending a request to volunteer at Nerd Fest Expo!\n\n"
                         "We’ll review your request and expect to get back to you within 72 hours.\n\n"
                         f"{update_instructions}\n\n"
-                        "Thanks,\nThe Nerd Fest + Expo team"
+                        "Thanks,\nThe Nerd Fest Expo team"
                     ),
                     "Charset": "UTF-8",
                 }},
