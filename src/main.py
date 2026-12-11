@@ -532,7 +532,8 @@ def admin_delete_user(payload: dict, claims: dict) -> dict:
     if attributes.get("sub") != subject:
         return account_response(409, {"error": "account_changed"})
 
-    return delete_volunteer_account(client, pool, account["Username"], subject)
+    delete_volunteer_account(client, pool, account["Username"], subject)
+    return account_response(200, {"deleted": True})
 
 
 def delete_own_account(payload: dict, claims: dict) -> dict:
@@ -557,18 +558,21 @@ def delete_own_account(payload: dict, claims: dict) -> dict:
     ):
         return account_response(400, {"error": "invalid_confirmation"})
 
-    return delete_volunteer_account(client, pool, account["Username"], subject)
+    deleted = delete_volunteer_account(client, pool, account["Username"], subject)
+    if deleted and email:
+        send_account_deleted_receipt(email)
+    return account_response(200, {"deleted": True})
 
 
-def delete_volunteer_account(client, pool: str, username: str, subject: str) -> dict:
+def delete_volunteer_account(client, pool: str, username: str, subject: str) -> bool:
     membership = {"UserPoolId": pool, "Username": username}
     client.admin_disable_user(**membership)
     supabase_client().rpc("delete_volunteer_account", {"target_subject": subject}).execute()
     try:
         client.admin_delete_user(**membership)
     except client.exceptions.UserNotFoundException:
-        pass
-    return account_response(200, {"deleted": True})
+        return False
+    return True
 
 
 def admin_save_user_notes(payload: dict) -> dict:
@@ -1046,6 +1050,34 @@ def receive_account_deletion_request(recipient: str) -> dict:
             logger.error("Account deletion confirmation failed request_id=%s error=%s",
                          request_id, type(error).__name__)
     return account_response(202, {"received": True})
+
+
+def send_account_deleted_receipt(recipient: str) -> None:
+    sender = os.getenv("VOLUNTEER_ACCOUNT_CONFIRMATION_FROM", "").strip()
+    if not sender:
+        logger.warning("Account-deleted email sender is not configured")
+        return
+
+    try:
+        message = volunteer_email_client().send_email(
+            FromEmailAddress=sender,
+            Destination={"ToAddresses": [recipient]},
+            Content={"Simple": {
+                "Subject": {"Data": "Your Nerd Fest Expo account has been deleted", "Charset": "UTF-8"},
+                "Body": {"Text": {
+                    "Data": (
+                        "Your Nerd Fest Expo account has been deleted, along with the account data we store.\n\n"
+                        "The Nerd Fest Expo team"
+                    ),
+                    "Charset": "UTF-8",
+                }},
+            }},
+        )
+    except Exception as error:
+        logger.error("Account-deleted email failed error=%s", type(error).__name__)
+        return
+
+    logger.info("Account-deleted email accepted message_id=%s", message.get("MessageId"))
 
 
 def send_account_deletion_confirmation(client, request_id: int, sender: str, recipient: str) -> None:
