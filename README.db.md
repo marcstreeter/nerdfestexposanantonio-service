@@ -19,6 +19,7 @@ the Lambda. Open your project from the [Supabase dashboard](https://supabase.com
 | [volunteer_email_log.sql](sql/volunteer_email_log.sql) | Record SES-accepted organizer notices and volunteer confirmations. Apply after the notification script. |
 | [volunteer_account_deletion.sql](sql/volunteer_account_deletion.sql) | Enable permanent deletion of account-linked volunteer records. Apply after the admin notes, volunteer review, and volunteer email log tables. |
 | [account_deletion_requests.sql](sql/account_deletion_requests.sql) | Store public deletion requests and their admin-only resolution history. |
+| [account_deletion_confirmation.sql](sql/account_deletion_confirmation.sql) | Record deletion request confirmation emails in the same private email log. Apply after the deletion request and email log scripts. |
 | [event_alerts.sql](sql/event_alerts.sql) | Apply before enabling event alert opt-ins. |
 
 _Still finding a good place for documenting this_
@@ -145,7 +146,11 @@ Use **Table Editor → volunteer_email_log** to view email purpose, recipient,
 UTC send time, Cognito subject (empty for guests), and the SES message ID.
 Rows are recorded when SES accepts a message. The log starts at deployment
 and access is restricted to server credentials and database administrators.
-Account deletion removes the associated email history.
+Account deletion removes the email history tied to the deleted Cognito subject.
+Deletion request receipts are linked to the request ID. The public form accepts
+an email address without identifying a Cognito account, so these receipts have
+no Cognito subject and follow the deletion request's administrative history.
+Existing requests are not sent a retroactive confirmation.
 
 A message is claimed as `sending` before calling SES. Recording the message
 and marking it `sent` share one database transaction. A definite rejection

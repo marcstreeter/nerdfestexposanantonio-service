@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import httpx
 import jwt
+from botocore.exceptions import ClientError
 from cryptography.hazmat.primitives.asymmetric import rsa
 from postgrest import SyncPostgrestClient
 
@@ -20,6 +21,7 @@ class VolunteerAccountTests(unittest.TestCase):
         self.note_rows = []
         self.alert_rows = []
         self.profile_rows = {}
+        self.deletion_claim = None
         self.client = SyncPostgrestClient("https://supabase.example.test")
         self.client.session.close()
         self.client.session = httpx.Client(
@@ -34,6 +36,11 @@ class VolunteerAccountTests(unittest.TestCase):
     def respond(self, request):
         self.requests.append(request)
         if request.url.path == "/rpc/request_account_deletion":
+            return httpx.Response(204)
+        if request.url.path == "/rpc/request_account_deletion_with_confirmation":
+            claim, self.deletion_claim = self.deletion_claim, None
+            return httpx.Response(200, json=claim, headers={"Content-Type": "application/json"})
+        if request.url.path == "/rpc/finish_account_deletion_confirmation":
             return httpx.Response(204)
         if request.url.path == "/rpc/resolve_account_deletion_request":
             return httpx.Response(200, json=True)
@@ -104,6 +111,7 @@ class VolunteerAccountTests(unittest.TestCase):
                 self.assertEqual(response["statusCode"], 400)
         self.assertEqual(self.requests, [])
 
+    @patch.dict("os.environ", {"VOLUNTEER_ACCOUNT_CONFIRMATION_FROM": ""})
     def test_public_deletion_request_records_only_normalized_email(self):
         response = main.lambda_handler({"body": json.dumps({
             "action": "account-deletion-request", "email": " Person@Example.test ",
@@ -112,6 +120,51 @@ class VolunteerAccountTests(unittest.TestCase):
         self.assertEqual(json.loads(response["body"]), {"received": True})
         self.assertEqual([request.url.path for request in self.requests], ["/rpc/request_account_deletion"])
         self.assertEqual(json.loads(self.requests[0].content), {"request_email": "person@example.test"})
+
+    @patch.dict("os.environ", {"VOLUNTEER_ACCOUNT_CONFIRMATION_FROM": "sender@example.test"})
+    def test_deletion_receipt_sends_once_and_records_ses_acceptance(self):
+        self.deletion_claim = 42
+        event = {"action": "account-deletion-request", "email": " Person@Example.test "}
+        with patch.object(main, "volunteer_email_client") as client:
+            send = client.return_value.send_email
+            send.return_value = {"MessageId": "ses-deletion-receipt"}
+            for _ in range(2):
+                response = main.lambda_handler(event, None)
+                self.assertEqual(response["statusCode"], 202)
+                self.assertEqual(json.loads(response["body"]), {"received": True})
+            send.assert_called_once()
+
+        message = send.call_args.kwargs
+        self.assertEqual(message["Destination"], {"ToAddresses": ["person@example.test"]})
+        self.assertIn("We’ve started the process", message["Content"]["Simple"]["Body"]["Text"]["Data"])
+        self.assertEqual([request.url.path for request in self.requests], [
+            "/rpc/request_account_deletion_with_confirmation",
+            "/rpc/finish_account_deletion_confirmation",
+            "/rpc/request_account_deletion_with_confirmation",
+        ])
+        self.assertEqual(json.loads(self.requests[1].content), {
+            "request_id": 42, "message_id": "ses-deletion-receipt",
+        })
+
+    @patch.dict("os.environ", {"VOLUNTEER_ACCOUNT_CONFIRMATION_FROM": "sender@example.test"})
+    def test_deletion_request_stays_received_if_email_fails(self):
+        event = {"action": "account-deletion-request", "email": "person@example.test"}
+        rejection = ClientError(
+            {"ResponseMetadata": {"HTTPStatusCode": 429}, "Error": {"Code": "TooManyRequestsException"}},
+            "SendEmail",
+        )
+        for error, releases_claim in ((rejection, True), (TimeoutError(), False)):
+            with self.subTest(error=type(error).__name__), patch.object(main, "volunteer_email_client") as client:
+                self.requests.clear()
+                self.deletion_claim = 42
+                client.return_value.send_email.side_effect = error
+                response = main.lambda_handler(event, None)
+                self.assertEqual(response["statusCode"], 202)
+                self.assertEqual(len(self.requests), 2 if releases_claim else 1)
+                if releases_claim:
+                    self.assertEqual(json.loads(self.requests[1].content), {
+                        "request_id": 42, "message_id": None,
+                    })
 
     def test_invalid_deletion_request_is_never_saved(self):
         for email in ("", "invalid", "x" * 250 + "@example.test"):
