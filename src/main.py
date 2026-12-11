@@ -49,7 +49,7 @@ VOLUNTEER_ADMIN_ACTIONS = {
 }
 
 VOLUNTEER_EMAIL_ADDRESS = "marc.alan.streeter@gmail.com"
-VOLUNTEER_ACCOUNT_URL = "https://www.nerdfestexpo.com/volunteer/account/"
+VOLUNTEER_SIGNUP_URL = "https://www.nerdfestexpo.com/volunteer/"
 EVENT_ID = re.compile(r"[0-9]{4}-[a-z0-9]+(?:-[a-z0-9]+)*")
 EMAIL_ADDRESS = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
 CONTACT_KEYS = {"email": "email", "sms": "phone"}
@@ -1033,9 +1033,9 @@ def send_volunteer_confirmation(submission_id: str, sender: str) -> None:
         return
     recipient = email.strip()
     update_instructions = (
-        f"To update your request, sign in to your volunteer account:\n{VOLUNTEER_ACCOUNT_URL}"
+        f"View or update your volunteer signup:\n{VOLUNTEER_SIGNUP_URL}"
         if entry.get("volunteer_account_sub")
-        else f"You can visit the volunteer account page here:\n{VOLUNTEER_ACCOUNT_URL}\n"
+        else f"You can visit the volunteer page here:\n{VOLUNTEER_SIGNUP_URL}\n"
              "If you signed up without an account, reply to this email to request changes."
     )
     try:

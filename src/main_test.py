@@ -359,7 +359,7 @@ class VolunteerNotificationTests(unittest.TestCase):
         text = confirmation["Content"]["Simple"]["Body"]["Text"]["Data"]
         self.assertIn("Thanks for sending a request", text)
         self.assertIn("within 72 hours", text)
-        self.assertIn(main.VOLUNTEER_ACCOUNT_URL, text)
+        self.assertIn(main.VOLUNTEER_SIGNUP_URL, text)
         self.assertIn("reply to this email", text)
         self.assertEqual(self.sent, [
             {"submission_id": self.submission_id, "email_purpose": "organizer_signup_notice",
@@ -620,7 +620,10 @@ class VolunteerSignupDetailsTests(unittest.TestCase):
         organizer, confirmation = email.send_email.call_args_list
         self.assertEqual(organizer.kwargs["Destination"], {"ToAddresses": [main.VOLUNTEER_EMAIL_ADDRESS]})
         self.assertEqual(confirmation.kwargs["Destination"], {"ToAddresses": ["alex@example.test"]})
-        self.assertIn("sign in to your volunteer account", confirmation.kwargs["Content"]["Simple"]["Body"]["Text"]["Data"])
+        text = confirmation.kwargs["Content"]["Simple"]["Body"]["Text"]["Data"]
+        self.assertIn("View or update your volunteer signup", text)
+        self.assertIn("https://www.nerdfestexpo.com/volunteer/\n", text)
+        self.assertNotIn("/volunteer/account", text)
         self.assertEqual(audit_rpc.execute.call_count, 2)
 
     def test_contact_save_validates_channels_and_normalizes_phone(self):
