@@ -551,7 +551,10 @@ def delete_own_account(payload: dict, claims: dict) -> dict:
     if attributes.get("sub") != subject:
         return account_response(409, {"error": "account_changed"})
     email = attributes.get("email")
-    if not email or confirmation != f"Delete the account {email}":
+    # Accept the old phrase while browsers may still have the previous Settings bundle.
+    if confirmation != "Delete my account" and not (
+        email and confirmation == f"Delete the account {email}"
+    ):
         return account_response(400, {"error": "invalid_confirmation"})
 
     return delete_volunteer_account(client, pool, account["Username"], subject)

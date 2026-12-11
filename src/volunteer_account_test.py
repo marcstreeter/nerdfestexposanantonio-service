@@ -113,7 +113,7 @@ class VolunteerAccountTests(unittest.TestCase):
 
     def test_self_service_deletion_requires_authentication(self):
         response = main.lambda_handler({
-            "body": json.dumps({"action": "account-delete", "confirmation": "Delete the account person@example.test"}),
+            "body": json.dumps({"action": "account-delete", "confirmation": "Delete my account"}),
         }, None)
         self.assertEqual(response["statusCode"], 401)
         self.assertEqual(self.requests, [])
@@ -140,7 +140,7 @@ class VolunteerAccountTests(unittest.TestCase):
             directory.admin_delete_user.assert_not_called()
             self.assertEqual(self.requests, [])
 
-            payload["confirmation"] = "Delete the account person@example.test"
+            payload["confirmation"] = "Delete my account"
             response = main.lambda_handler({"body": json.dumps(payload)}, None)
 
         self.assertEqual(response["statusCode"], 200)
