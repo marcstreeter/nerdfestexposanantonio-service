@@ -51,15 +51,15 @@ so the site can retry it. `VolunteerEmailsAreRequiredTests` in
    identity. The confirmation permission must allow volunteer recipients.
 3. Apply the email history and volunteer signup SQL in [README.db.md](README.db.md)
    before deploying.
-4. Set the GitHub Actions repository variable `VOLUNTEER_CONFIRMATION_FROM`
+4. Set the GitHub Actions repository variable `VOLUNTEER_ACCOUNT_CONFIRMATION_FROM`
    to the verified SES address. The deploy workflow passes it to Lambda.
    Enable [SES production access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html)
    in the Lambda region to reach unverified addresses.
 
 Confirmations thank volunteers for their request, give a 72-hour response
-estimate, and link to volunteer account settings. Guest confirmations also
-explain how to request changes by replying. Phone-only signups still notify
-the organizer.
+estimate, and link to volunteer account settings. The public site uses account-linked signups. Phone-only signups still notify
+the organizer. The legacy guest API has a separate sender setting
+(`VOLUNTEER_CONFIRMATION_FROM`), which production leaves unset.
 
 The organizer email includes a formatted summary, the signup reference, and
 links to the CloudWatch log stream and log group.

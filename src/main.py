@@ -253,7 +253,7 @@ def lambda_handler(event, context):
         except Exception:
             logger.error("Account signup could not be saved")
             return account_response(503, {"error": "unavailable"})
-        confirm_volunteer_signup(saved["volunteer_submission_id"])
+        confirm_volunteer_signup(saved["volunteer_submission_id"], account_linked=True)
         return account_response(200, {"registered": True})
 
     interests = entry["interests"]
@@ -733,7 +733,7 @@ def volunteer_details(subject: str, payload: dict, action: str, access_claims: d
     if notification_id and not send_organizer_notification(client.table("rsvp"), notification_id, context):
         raise RuntimeError("Organizer notification has not completed")
     if confirmation_id:
-        confirm_volunteer_signup(confirmation_id)
+        confirm_volunteer_signup(confirmation_id, account_linked=True)
     signup = details["signup"] or {}
     contact = signup.get("contact") or {}
     try:
@@ -998,8 +998,9 @@ def record_volunteer_email(submission_id: str, purpose: str, recipient: str, mes
     }).execute()
 
 
-def confirm_volunteer_signup(submission_id: str) -> None:
-    sender = os.getenv("VOLUNTEER_CONFIRMATION_FROM", "").strip()
+def confirm_volunteer_signup(submission_id: str, *, account_linked: bool = False) -> None:
+    sender_variable = "VOLUNTEER_ACCOUNT_CONFIRMATION_FROM" if account_linked else "VOLUNTEER_CONFIRMATION_FROM"
+    sender = os.getenv(sender_variable, "").strip()
     if not sender:
         return
     try:

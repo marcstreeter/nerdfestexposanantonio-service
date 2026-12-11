@@ -602,7 +602,7 @@ class VolunteerSignupDetailsTests(unittest.TestCase):
             "rsvp_network": {},
         }
         with (
-            patch.dict("os.environ", {"VOLUNTEER_CONFIRMATION_FROM": "volunteer@example.org"}),
+            patch.dict("os.environ", {"VOLUNTEER_ACCOUNT_CONFIRMATION_FROM": "volunteer@example.org"}),
             patch.object(main, "volunteer_account_claims", return_value={"sub": self.subject}),
             patch.object(main, "supabase_client", return_value=client),
             patch.object(main, "volunteer_email_client", return_value=email),
