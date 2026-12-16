@@ -1199,12 +1199,19 @@ def send_volunteer_confirmation(submission_id: str, sender: str) -> None:
     )
 
 
+def use_ses_configuration_set(params, **_):
+    # The set is tagged project=nerdfest so HOMELAB's nerdfest budget sees SES spend.
+    name = os.getenv("SES_CONFIGURATION_SET", "").strip()
+    if name:
+        params.setdefault("ConfigurationSetName", name)
+
+
 @lru_cache(maxsize=1)
 def volunteer_email_client():
     import boto3
     from botocore.config import Config
 
-    return boto3.client(
+    client = boto3.client(
         "sesv2",
         config=Config(
             connect_timeout=3,
@@ -1212,6 +1219,8 @@ def volunteer_email_client():
             retries={"total_max_attempts": 1},
         ),
     )
+    client.meta.events.register("provide-client-params.sesv2.SendEmail", use_ses_configuration_set)
+    return client
 
 
 def volunteer_email_body(entry: dict, submission_id: str, context) -> tuple[str, str]:

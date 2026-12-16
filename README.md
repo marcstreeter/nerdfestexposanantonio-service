@@ -110,6 +110,9 @@ Start with the [three-step setup guide](README.initialized.md). Run these from t
 | `mise run cognito:setup` | Create the Cognito Essentials pool, managed login domain, and public app client |
 | `mise run google:setup` | Guide Google OAuth setup and enable it in Cognito |
 | `mise run facebook:setup` | Walk through Meta app setup and enable Facebook in Cognito |
+| `mise run ses:setup` | Create the tagged SES configuration set and let the Lambda send through it |
+| `mise run aws:tags:apply` | Tag Nerd Fest's AWS resources with `project=nerdfest` where missing |
+| `mise run aws:tags:check` | List Nerd Fest's AWS resources and fail if any lacks `project=nerdfest` (read-only) |
 
 Selected steps check their CLI login. If a check fails, sign in from another terminal, then choose **Retry**, **Skip**, or **Quit**. Skipped steps make no login checks.
 
@@ -133,10 +136,91 @@ If the timestamped name already exists, the rename fails and preserves both
 schemas.
 
 The task permanently deletes the Cognito pool and its user accounts, app clients,
-hosted domain, and provider registrations. It removes matching Cognito variables
-from both GitHub repos and clears the pool and client IDs in `.env`. The Supabase
+hosted domain, and provider registrations. It also deletes the `nerdfest` SES
+configuration set and the Lambda role's `NerdfestSesConfigurationSet` policy, so
+Lambda email fails until setup recreates them. It removes matching Cognito and
+`SES_CONFIGURATION_SET` variables from the GitHub repos and clears the pool and
+client IDs in `.env`. The Supabase
 project and credentials, Google and Meta apps, and deployed site and Lambda are
 retained. Redeploy the site and service after provisioning a replacement pool.
+
+## AWS cost tags
+
+Nerd Fest shares its AWS account with other projects. Every Nerd Fest resource
+carries the cost-allocation tag `project=nerdfest`, with exactly that lowercase
+key and value. The `nerdfest` AWS budget filters on it.
+
+The budget lives in the HOMELAB repo, not here. `mise run aws_spend_guard`
+manages it, and `BUDGET_NERDFEST_USD` in HOMELAB's `.env` sets its monthly cap.
+At 0, the default, any tagged spend sends an alert. Don't create or change AWS
+Budgets from this repo.
+
+### What setup tags
+
+`mise run general:setup` runs the tagging after Cognito, and every rerun tags
+anything new or untagged. `mise run aws:tags:apply` does the same on its own.
+`mise run cognito:setup` creates new pools with the tag and adds it to an
+existing pool. Tagging only adds `project`, so other tags such as
+`volunteer-setup-domain` are kept.
+
+The resources are found from `.env`:
+
+- `AWS_LAMBDA_FUNCTION_NAME` names the service Lambda, the same name as the
+  GitHub secret. From it, the task finds the execution role, the log group, and
+  every HTTP API and stage that routes to the function.
+- `COGNITO_USER_POOL_ID` names the volunteer pool.
+- `SES_IDENTITIES` lists every SES identity Nerd Fest owns in `COGNITO_REGION`,
+  separated by spaces.
+- `IAM_ROLES` optionally lists other Nerd Fest IAM roles, such as roles left
+  behind by earlier Lambda functions. They're free, but every Nerd Fest resource
+  is tagged anyway.
+- The `nerdfest` SES configuration set is included once `mise run ses:setup`
+  creates it.
+
+Setup asks for missing values and saves them. Run `mise run aws:tags:check`
+after setup. It makes no changes. It exits non-zero if any resource is
+missing, untagged, or tagged with another value.
+
+New AWS tags take up to 24 hours to show in Billing. HOMELAB has already
+activated `project` as a cost-allocation tag. Spend from before a resource was
+tagged stays untagged.
+
+### SES
+
+SES charges for each message sent, and AWS doesn't document whether identity
+tags carry those charges. Setup tags the identities and also sends through a
+configuration set tagged `project=nerdfest`:
+
+1. Run `mise run ses:setup` or choose it in `general:setup`. It creates the
+   `nerdfest` configuration set with the tag and adds the inline policy
+   `NerdfestSesConfigurationSet` to the Lambda role. That policy allows
+   `ses:SendEmail` on the set. The existing identity policies still limit the
+   sender and recipients.
+2. Set the GitHub Actions variable `SES_CONFIGURATION_SET=nerdfest` in this repo
+   (setup offers to), then redeploy. The Lambda sends through the set only when
+   that variable is deployed, so the role policy must come first.
+
+Check Cost Explorer a day after the first sends: filter by tag
+`project=nerdfest`, then group by service. If SES spend still shows as untagged,
+it is visible only in the account-wide budget.
+
+### What the budget can and can't see
+
+| Service | Tagged resource | Seen by the `nerdfest` budget |
+| --- | --- | --- |
+| Lambda | Function | Yes: requests and duration |
+| API Gateway (HTTP API) | API and `$default` stage | Yes. API Gateway allocates cost by stage tags. |
+| Cognito | User pool | Yes: monthly active users above the free tier |
+| CloudWatch Logs | Lambda log group | Yes: ingestion and storage |
+| SES | Identities and the `nerdfest` configuration set | Unconfirmed (see above) |
+| IAM | Lambda execution role | IAM has no charges. The tag is for inventory only. |
+| Data transfer, tax, support, and other account-level charges | none | No. These show only in the account-wide budget. |
+
+The site deploys to GitHub Pages and has no AWS resources.
+
+CI deploys the Lambda with the IAM user named by the `AWS_ACCESS_KEY_ID`
+secret. HOMELAB decides whether that user is blocked at Nerd Fest's cap, so
+this repo doesn't tag or change it.
 
 ## Volunteer administration
 

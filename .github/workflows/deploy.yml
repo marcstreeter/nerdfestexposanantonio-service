@@ -25,7 +25,9 @@ jobs:
 
       # src/main_test.py also checks that this step and deploy's "needs: test" are here.
       - name: Run tests
-        run: poetry run python -m unittest discover -s src -p "*_test.py" -t .
+        run: |
+          poetry run python -m unittest discover -s src -p "*_test.py" -t .
+          poetry run python -m unittest discover -s scripts -p "*_test.py" -t scripts
 
   deploy:
     needs: test
@@ -73,8 +75,9 @@ jobs:
           COGNITO_ISSUER: ${{ vars.PUBLIC_COGNITO_ISSUER }}
           COGNITO_CLIENT_ID: ${{ vars.PUBLIC_COGNITO_CLIENT_ID }}
           VOLUNTEER_ACCOUNT_CONFIRMATION_FROM: ${{ vars.VOLUNTEER_ACCOUNT_CONFIRMATION_FROM }}
+          SES_CONFIGURATION_SET: ${{ vars.SES_CONFIGURATION_SET }}
         run: |
-          lambda_env=$(jq -cn '{Variables: {SUPABASE_URL: env.SUPABASE_URL, SUPABASE_KEY: env.SUPABASE_KEY, COGNITO_ISSUER: env.COGNITO_ISSUER, COGNITO_CLIENT_ID: env.COGNITO_CLIENT_ID, VOLUNTEER_ACCOUNT_CONFIRMATION_FROM: env.VOLUNTEER_ACCOUNT_CONFIRMATION_FROM} | with_entries(select(.value != ""))}')
+          lambda_env=$(jq -cn '{Variables: {SUPABASE_URL: env.SUPABASE_URL, SUPABASE_KEY: env.SUPABASE_KEY, COGNITO_ISSUER: env.COGNITO_ISSUER, COGNITO_CLIENT_ID: env.COGNITO_CLIENT_ID, VOLUNTEER_ACCOUNT_CONFIRMATION_FROM: env.VOLUNTEER_ACCOUNT_CONFIRMATION_FROM, SES_CONFIGURATION_SET: env.SES_CONFIGURATION_SET} | with_entries(select(.value != ""))}')
           aws lambda update-function-configuration \
             --function-name $AWS_LAMBDA_FUNCTION_NAME \
             --environment "$lambda_env" \

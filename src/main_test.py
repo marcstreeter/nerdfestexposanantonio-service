@@ -649,3 +649,32 @@ class VolunteerSignupDetailsTests(unittest.TestCase):
             profile.pop("event_updates")
             self.assertEqual(main.lambda_handler(request, None)["statusCode"], 200)
             self.assertNotIn("event_updates", client.rpc.call_args.args[1]["profile_changes"])
+
+
+class SesConfigurationSetTests(unittest.TestCase):
+    """Sends go through the tagged configuration set only once SES_CONFIGURATION_SET is deployed."""
+
+    def send(self, env):
+        from botocore.stub import Stubber
+
+        main.volunteer_email_client.cache_clear()
+        self.addCleanup(main.volunteer_email_client.cache_clear)
+        message = {
+            "FromEmailAddress": "sender@example.test",
+            "Destination": {"ToAddresses": ["volunteer@example.test"]},
+            "Content": {"Simple": {"Subject": {"Data": "s"}, "Body": {"Text": {"Data": "b"}}}},
+        }
+        credentials = {"AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test", "AWS_DEFAULT_REGION": "us-west-2"}
+        with patch.dict("os.environ", {**credentials, **env}, clear=True):
+            client = main.volunteer_email_client()
+            with Stubber(client) as stub:
+                expected = dict(message, **({"ConfigurationSetName": env["SES_CONFIGURATION_SET"]} if env else {}))
+                stub.add_response("send_email", {"MessageId": "m"}, expected)
+                client.send_email(**message)
+                stub.assert_no_pending_responses()
+
+    def test_sends_through_the_configured_set(self):
+        self.send({"SES_CONFIGURATION_SET": "nerdfest"})
+
+    def test_sends_without_a_set_until_one_is_configured(self):
+        self.send({})

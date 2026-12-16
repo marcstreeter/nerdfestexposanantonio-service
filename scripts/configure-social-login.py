@@ -16,6 +16,8 @@ from pathlib import Path
 from shlex import quote
 from urllib.parse import urlencode, urlsplit
 
+import aws_tags
+
 
 def aws(region, operation, *options, payload=None):
     command = [
@@ -222,11 +224,12 @@ def bootstrap_cognito():
             raise ValueError(f"A pool named {pool_name} already exists outside this setup. Choose another prefix.")
         if pool.get("Domain") and pool["Domain"] != prefix:
             raise ValueError("The existing pool uses a different domain prefix.")
+        ensure_pool_project_tag(region, pool)
     else:
         pool = aws(region, "create-user-pool", payload={
             "PoolName": pool_name,
             "UserPoolTier": "ESSENTIALS",
-            "UserPoolTags": {"volunteer-setup-domain": prefix},
+            "UserPoolTags": pool_tags(prefix),
             "DeletionProtection": "ACTIVE",
             "AutoVerifiedAttributes": ["email"],
             "Schema": [{"Name": "email", "AttributeDataType": "String", "Required": True, "Mutable": True}],
@@ -308,6 +311,74 @@ def bootstrap_cognito():
     print(f"Identity provider redirect URI (Google or Facebook → Cognito): "
           f"https://{prefix}.auth.{region}.amazoncognito.com/oauth2/idpresponse")
     return "Configured"
+
+
+def pool_tags(prefix):
+    return {"volunteer-setup-domain": prefix, **aws_tags.PROJECT_TAGS}
+
+
+def ensure_pool_project_tag(region, pool):
+    """Add project=nerdfest to an existing pool so HOMELAB's nerdfest budget sees it."""
+    tags = pool.get("UserPoolTags") or {}
+    if tags.get(aws_tags.PROJECT_TAG_KEY) != aws_tags.PROJECT_TAG_VALUE:
+        aws(region, "tag-resource", payload={"ResourceArn": pool["Arn"], "Tags": aws_tags.PROJECT_TAGS})
+        print(f"Tagged Cognito pool {pool['Id']} {aws_tags.PROJECT_TAG_KEY}={aws_tags.PROJECT_TAG_VALUE}.")
+
+
+def tag_settings():
+    """Read the tagging settings, asking for and saving any that are missing."""
+    settings = aws_tags.Settings.from_env()
+    if not settings.region:
+        return None
+    if not settings.lambda_name:
+        settings.lambda_name = setup_value("AWS_LAMBDA_FUNCTION_NAME", "Service Lambda function name")
+        save_setup_values({"AWS_LAMBDA_FUNCTION_NAME": settings.lambda_name})
+        os.environ["AWS_LAMBDA_FUNCTION_NAME"] = settings.lambda_name
+    if not settings.ses_identities:
+        value = setup_value("SES_IDENTITIES", "Nerd Fest's SES identities in this region, separated by spaces")
+        settings.ses_identities = value.split()
+        save_setup_values({"SES_IDENTITIES": value})
+        os.environ["SES_IDENTITIES"] = value
+    return settings
+
+
+def setup_aws_tags():
+    settings = tag_settings()
+    if settings is None:
+        return "Waiting for COGNITO_REGION"
+    if not aws_ready(settings.region):
+        return None
+    resources = aws_tags.discover(aws_tags.aws_cli, settings)
+    for resource in aws_tags.apply_tags(aws_tags.aws_cli, settings, resources):
+        resource.tags[aws_tags.PROJECT_TAG_KEY] = aws_tags.PROJECT_TAG_VALUE
+        print(f"Tagged {resource.kind} {resource.name}")
+    ok, lines = aws_tags.check_report(resources)
+    for line in lines:
+        print(f"  {line}")
+    return "All tagged" if ok else "Incomplete (see the list above)"
+
+
+def setup_ses_configuration_set():
+    settings = tag_settings()
+    if settings is None:
+        return "Waiting for COGNITO_REGION"
+    name = aws_tags.SES_CONFIGURATION_SET
+    print(f"SES sending is attributed through a configuration set tagged "
+          f"{aws_tags.PROJECT_TAG_KEY}={aws_tags.PROJECT_TAG_VALUE}.")
+    print(f"This creates or keeps SES configuration set {name} and allows the Lambda role to send through it.")
+    if input("Configure it now? [y/N] ").strip().lower() not in {"y", "yes"}:
+        return "Skipped"
+    if not aws_ready(settings.region):
+        return None
+    aws_tags.ensure_ses_configuration_set(aws_tags.aws_cli, settings)
+    repo = aws_tags.SERVICE_REPO
+    if input(f"Set GitHub Actions variable SES_CONFIGURATION_SET={name} in {repo} now? [y/N] ").strip().lower() in {"y", "yes"}:
+        try:
+            subprocess.run(["gh", "variable", "set", "SES_CONFIGURATION_SET", "--repo", repo, "--body", name], check=True)
+        except (OSError, subprocess.CalledProcessError):
+            raise ValueError(f"Could not set SES_CONFIGURATION_SET in {repo}. Check GitHub CLI access and rerun setup.") from None
+        return "Configured (redeploy the Lambda to send through it)"
+    return f"Configured (set SES_CONFIGURATION_SET={name} in {repo} to use it)"
 
 
 def ensure_managed_login_branding(region, pool_id, client_id):
@@ -723,9 +794,9 @@ def general_teardown():
     ):
         raise ValueError("Supabase returned an unexpected result while checking for public.rsvp. Teardown stopped.")
     archive_database = rows[0]["live_rsvp"]
-    if not archive_database and not pool_id:
-        print("No live RSVP tables or configured Cognito pool to tear down.")
-        return
+    tagging = aws_tags.Settings.from_env()
+    tagging.region = tagging.region or (pool_id.split("_", 1)[0] if pool_id else "")
+    ses_set = tagging.region and aws_tags.find_configuration_set(aws_tags.aws_cli, tagging.region)
 
     pool = None
     matching_variables = []
@@ -746,10 +817,14 @@ def general_teardown():
         ):
             raise ValueError("The Cognito pool does not match the volunteer setup. Check the IDs in .env.")
 
-        variables = {
+    # Look for the SES variable even after the set is gone, so a retried teardown removes it.
+    variables = {"SES_CONFIGURATION_SET": aws_tags.SES_CONFIGURATION_SET}
+    if pool_id:
+        variables.update({
             "PUBLIC_COGNITO_ISSUER": f"https://cognito-idp.{region}.amazonaws.com/{pool_id}",
             "PUBLIC_COGNITO_CLIENT_ID": client_id,
-        }
+        })
+    if variables:
         for repo in ("nerdfestexposanantonio-service", "nerdfestexposanantonio"):
             target = f"marcstreeter/{repo}"
             result = subprocess.run(
@@ -760,6 +835,10 @@ def general_teardown():
                 (target, item["name"]) for item in json.loads(result.stdout)
                 if variables.get(item["name"]) == item["value"]
             )
+
+    if not archive_database and not pool_id and not ses_set and not matching_variables:
+        print("No live RSVP tables, configured Cognito pool, SES configuration set or GitHub variables to tear down.")
+        return
 
     print("\nWARNING: This teardown is destructive.")
     if pool:
@@ -773,6 +852,9 @@ def general_teardown():
         print(f"Cognito {pool_id}: delete the volunteer pool, including all accounts, clients and sign-in providers.")
     elif not pool_id:
         print("Cognito: no pool or app client IDs configured in .env.")
+    if ses_set:
+        print(f"SES {aws_tags.SES_CONFIGURATION_SET}: delete the configuration set and the Lambda role's "
+              f"{aws_tags.SES_POLICY_NAME} policy. Lambda email fails until setup recreates them.")
     for repo, name in matching_variables:
         print(f"GitHub {repo}: delete {name}.")
     if input(f"Type the Supabase project ref ({ref}) to confirm teardown: ").strip() != ref:
@@ -803,6 +885,9 @@ def general_teardown():
         if pool.get("Domain"):
             aws(region, "delete-user-pool-domain", *pool_args, "--domain", prefix)
         aws(region, "delete-user-pool", *pool_args)
+    if ses_set:
+        for removed in aws_tags.remove_ses_configuration_set(aws_tags.aws_cli, tagging):
+            print(f"Deleted {removed}.")
     for repo, name in matching_variables:
         subprocess.run(["gh", "variable", "delete", name, "--repo", repo], check=True)
     save_setup_values({"COGNITO_USER_POOL_ID": "", "COGNITO_APP_CLIENT_ID": ""})
@@ -855,7 +940,8 @@ def deploy_from_github(pool_id, client_id, *, verify_variables):
 
 def general_setup():
     results = dict.fromkeys(
-        ("Supabase", "Cognito", "Google", "Facebook", "SQL migrations", "GitHub Actions variables", "Deployment"),
+        ("Supabase", "Cognito", "Google", "Facebook", "AWS tags", "SES configuration set",
+         "SQL migrations", "GitHub Actions variables", "Deployment"),
         "Not run",
     )
 
@@ -888,6 +974,16 @@ def general_setup():
                 }[result]
             else:
                 results[provider] = "Skipped"
+
+        print()
+        print_section("SES configuration set")
+        results["SES configuration set"] = "Incomplete"
+        results["SES configuration set"] = setup_ses_configuration_set() or "Skipped"
+
+        print()
+        print_section("AWS tags")
+        results["AWS tags"] = "Incomplete"
+        results["AWS tags"] = setup_aws_tags() or "Skipped"
 
         print()
         print_section("SQL migrations")
@@ -941,6 +1037,8 @@ def general_setup():
         next_steps = []
         if not {"COGNITO_USER_POOL_ID", "COGNITO_APP_CLIENT_ID"} <= cognito.keys():
             next_steps.append("Cognito setup is incomplete. Resolve the issue above and rerun mise run general:setup.")
+        if results["AWS tags"] != "All tagged":
+            next_steps.append("Tag the remaining AWS resources: mise run aws:tags:apply, then mise run aws:tags:check.")
         if results["Google"] == "Waiting for provider credentials":
             next_steps.append("Create the Google OAuth client, then run mise run google:setup and choose Update.")
         migrations_step = (
