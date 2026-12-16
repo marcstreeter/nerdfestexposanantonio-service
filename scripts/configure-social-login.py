@@ -333,10 +333,12 @@ def tag_settings():
     if not settings.lambda_name:
         settings.lambda_name = setup_value("AWS_LAMBDA_FUNCTION_NAME", "Service Lambda function name")
         save_setup_values({"AWS_LAMBDA_FUNCTION_NAME": settings.lambda_name})
+        os.environ["AWS_LAMBDA_FUNCTION_NAME"] = settings.lambda_name
     if not settings.ses_identities:
         value = setup_value("SES_IDENTITIES", "Nerd Fest's SES identities in this region, separated by spaces")
         settings.ses_identities = value.split()
         save_setup_values({"SES_IDENTITIES": value})
+        os.environ["SES_IDENTITIES"] = value
     return settings
 
 
@@ -795,9 +797,6 @@ def general_teardown():
     tagging = aws_tags.Settings.from_env()
     tagging.region = tagging.region or (pool_id.split("_", 1)[0] if pool_id else "")
     ses_set = tagging.region and aws_tags.find_configuration_set(aws_tags.aws_cli, tagging.region)
-    if not archive_database and not pool_id and not ses_set:
-        print("No live RSVP tables, configured Cognito pool or SES configuration set to tear down.")
-        return
 
     pool = None
     matching_variables = []
@@ -818,7 +817,8 @@ def general_teardown():
         ):
             raise ValueError("The Cognito pool does not match the volunteer setup. Check the IDs in .env.")
 
-    variables = {"SES_CONFIGURATION_SET": aws_tags.SES_CONFIGURATION_SET} if ses_set else {}
+    # Look for the SES variable even after the set is gone, so a retried teardown removes it.
+    variables = {"SES_CONFIGURATION_SET": aws_tags.SES_CONFIGURATION_SET}
     if pool_id:
         variables.update({
             "PUBLIC_COGNITO_ISSUER": f"https://cognito-idp.{region}.amazonaws.com/{pool_id}",
@@ -835,6 +835,10 @@ def general_teardown():
                 (target, item["name"]) for item in json.loads(result.stdout)
                 if variables.get(item["name"]) == item["value"]
             )
+
+    if not archive_database and not pool_id and not ses_set and not matching_variables:
+        print("No live RSVP tables, configured Cognito pool, SES configuration set or GitHub variables to tear down.")
+        return
 
     print("\nWARNING: This teardown is destructive.")
     if pool:

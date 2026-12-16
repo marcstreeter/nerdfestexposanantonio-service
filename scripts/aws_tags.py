@@ -84,6 +84,7 @@ class Resource:
     arn: str = ""
     tags: dict = field(default_factory=dict)
     exists: bool = True
+    unresolved: bool = False
 
     @property
     def tagged(self):
@@ -93,6 +94,14 @@ class Resource:
 def tag_list(tags):
     """Convert [{'Key': k, 'Value': v}] to {k: v}."""
     return {item["Key"]: item["Value"] for item in tags or []}
+
+
+LAMBDA_ARN = re.compile(r"arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9_-]+")
+
+
+def integration_targets(uri):
+    """Unqualified Lambda ARNs in a plain, qualified or invocation-style integration URI."""
+    return {match.group(0) for match in LAMBDA_ARN.finditer(uri or "")}
 
 
 def not_found(error):
@@ -135,9 +144,15 @@ def discover(call, settings):
 
         for api in call("apigatewayv2", "get-apis", region=region).get("Items", []):
             integrations = call("apigatewayv2", "get-integrations", "--api-id", api["ApiId"], region=region)
-            if not any(function_arn in (item.get("IntegrationUri") or "") for item in integrations.get("Items", [])):
-                continue
+            uris = [item.get("IntegrationUri") or "" for item in integrations.get("Items", [])]
             api_arn = f"arn:aws:apigateway:{region}::/apis/{api['ApiId']}"
+            if any("${stageVariables." in uri for uri in uris):
+                # Stage variables can point at the function; fail the check rather than skip it.
+                resources.append(Resource("API Gateway API", f"{api['Name']} ({api['ApiId']})", api_arn,
+                                          exists=False, unresolved=True))
+                continue
+            if not any(function_arn in integration_targets(uri) for uri in uris):
+                continue
             resources.append(Resource("API Gateway API", f"{api['Name']} ({api['ApiId']})", api_arn, api.get("Tags") or {}))
             for stage in call("apigatewayv2", "get-stages", "--api-id", api["ApiId"], region=region).get("Items", []):
                 resources.append(Resource(
@@ -242,7 +257,9 @@ def check_report(resources):
     lines = []
     failures = 0
     for resource in resources:
-        if not resource.exists:
+        if resource.unresolved:
+            status = "UNRESOLVED"
+        elif not resource.exists:
             status = "MISSING"
         elif resource.tagged:
             status = "ok"
@@ -250,7 +267,8 @@ def check_report(resources):
             value = resource.tags.get(PROJECT_TAG_KEY)
             status = "UNTAGGED" if value is None else f"WRONG VALUE ({value!r})"
         failures += status != "ok"
-        lines.append(f"{status:<10} {resource.kind:<28} {resource.name}")
+        note = "  (Lambda target set by a stage variable; check it by hand)" if resource.unresolved else ""
+        lines.append(f"{status:<10} {resource.kind:<28} {resource.name}{note}")
     if not resources:
         lines.append("No Nerd Fest resources found. Check the settings in .env.")
         failures += 1

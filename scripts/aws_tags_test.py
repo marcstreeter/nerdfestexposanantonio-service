@@ -204,6 +204,44 @@ class ApplyTests(unittest.TestCase):
         self.assertFalse(any("missing.org" in json.dumps(p) for p in targets))
 
 
+class IntegrationMatchTests(unittest.TestCase):
+    def test_matches_the_whole_function_not_a_prefix(self):
+        invoke = f"arn:aws:apigateway:{REGION}:lambda:path/2015-03-31/functions/{FUNCTION_ARN}:live/invocations"
+        for uri in (FUNCTION_ARN, f"{FUNCTION_ARN}:live", invoke):
+            self.assertEqual(aws_tags.integration_targets(uri), {FUNCTION_ARN}, uri)
+        self.assertNotIn(FUNCTION_ARN, aws_tags.integration_targets(f"{FUNCTION_ARN}-other"))
+        self.assertEqual(aws_tags.integration_targets("https://example.org/hook"), set())
+
+    def test_api_routing_to_a_similar_name_is_left_alone(self):
+        fake = FakeAws()
+        original = fake.__call__
+
+        def call(service, operation, *options, **kwargs):
+            if (service, operation) == ("apigatewayv2", "get-integrations") and options[1] == "other":
+                return {"Items": [{"IntegrationUri": f"{FUNCTION_ARN}-other"}]}
+            return original(service, operation, *options, **kwargs)
+
+        names = {r.name for r in aws_tags.discover(call, settings())}
+        self.assertNotIn("someone-else (other)", names)
+
+    def test_stage_variable_targets_fail_the_check_instead_of_being_skipped(self):
+        fake = FakeAws()
+        original = fake.__call__
+
+        def call(service, operation, *options, **kwargs):
+            if (service, operation) == ("apigatewayv2", "get-integrations") and options[1] == "other":
+                return {"Items": [{"IntegrationUri": "arn:aws:lambda:x:1:function:${stageVariables.target}"}]}
+            return original(service, operation, *options, **kwargs)
+
+        resources = aws_tags.discover(call, settings())
+        ok, lines = aws_tags.check_report(resources)
+        self.assertFalse(ok)
+        self.assertTrue(any(line.startswith("UNRESOLVED") and "(other)" in line for line in lines))
+        fake.calls.clear()
+        aws_tags.apply_tags(call, settings(), resources)
+        self.assertFalse(any("/apis/other" in json.dumps(p) for *_, p in fake.writes()))
+
+
 class ExtraRoleTests(unittest.TestCase):
     def test_listed_roles_are_tagged_and_checked(self):
         fake = FakeAws()
