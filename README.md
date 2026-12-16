@@ -26,7 +26,7 @@ The following environment is expected:
     - SUPABASE_KEY // ex: eySuperL0ngKeY4U.Ev2nL0Ng3rSTuFF.Ok_that1z@ll
     - SUPABASE_URL // ex: https://yxeboogwqtadffzmiozm.supabase.co
   - Repository variables set on the following:
-    - AWS_LAMBDA_FUNCTION_NAME // ex: nerdfestexpo-sanantonio-rsvp, should match the name of the lambda created earlier (an older secret of the same name still works)
+    - AWS_LAMBDA_FUNCTION_NAME // ex: nerdfestexpo-sanantonio-rsvp, should match the name of the lambda created earlier
     - SES_IDENTITIES, IAM_ROLES // see [AWS cost tags](#aws-cost-tags)
 
 ## Signup storage
@@ -170,8 +170,7 @@ machine sees the same list. Nothing for tagging lives in `.env`.
 
 - `AWS_LAMBDA_FUNCTION_NAME` names the service Lambda. From it, the task finds
   the execution role, the log group, and every HTTP API and stage that routes
-  to the function. The deploy workflow also uses this variable, and falls back
-  to the older secret of the same name.
+  to the function. The deploy workflow also uses this variable.
 - `PUBLIC_COGNITO_ISSUER` gives the region and the volunteer pool. While Cognito
   setup is running, the new pool in `.env` is used instead.
 - `SES_IDENTITIES` lists every SES identity Nerd Fest owns in that region,
