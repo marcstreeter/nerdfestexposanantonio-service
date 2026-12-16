@@ -325,27 +325,35 @@ def ensure_pool_project_tag(region, pool):
         print(f"Tagged Cognito pool {pool['Id']} {aws_tags.PROJECT_TAG_KEY}={aws_tags.PROJECT_TAG_VALUE}.")
 
 
+def required_input(label):
+    value = input(f"{label}: ").strip()
+    if not value:
+        raise ValueError(f"{label} is required. Rerun setup to enter it.")
+    return value
+
+
 def tag_settings():
-    """Read the tagging settings, asking for and saving any that are missing."""
-    settings = aws_tags.Settings.from_env()
+    """Read the tagging settings from GitHub, asking for and saving any that are missing."""
+    settings = aws_tags.Settings.load(aws_tags.github_variables())
     if not settings.region:
         return None
+    repo = aws_tags.SERVICE_REPO
     if not settings.lambda_name:
-        settings.lambda_name = setup_value("AWS_LAMBDA_FUNCTION_NAME", "Service Lambda function name")
-        save_setup_values({"AWS_LAMBDA_FUNCTION_NAME": settings.lambda_name})
-        os.environ["AWS_LAMBDA_FUNCTION_NAME"] = settings.lambda_name
+        settings.lambda_name = required_input("Service Lambda function name")
+        aws_tags.set_github_variable("AWS_LAMBDA_FUNCTION_NAME", settings.lambda_name)
+        print(f"Saved AWS_LAMBDA_FUNCTION_NAME as a GitHub Actions variable in {repo}.")
     if not settings.ses_identities:
-        value = setup_value("SES_IDENTITIES", "Nerd Fest's SES identities in this region, separated by spaces")
+        value = required_input("Nerd Fest's SES identities in this region, separated by spaces")
         settings.ses_identities = value.split()
-        save_setup_values({"SES_IDENTITIES": value})
-        os.environ["SES_IDENTITIES"] = value
+        aws_tags.set_github_variable("SES_IDENTITIES", " ".join(settings.ses_identities))
+        print(f"Saved SES_IDENTITIES as a GitHub Actions variable in {repo}.")
     return settings
 
 
 def setup_aws_tags():
     settings = tag_settings()
     if settings is None:
-        return "Waiting for COGNITO_REGION"
+        return "Waiting for the Cognito pool"
     if not aws_ready(settings.region):
         return None
     resources = aws_tags.discover(aws_tags.aws_cli, settings)
@@ -361,7 +369,7 @@ def setup_aws_tags():
 def setup_ses_configuration_set():
     settings = tag_settings()
     if settings is None:
-        return "Waiting for COGNITO_REGION"
+        return "Waiting for the Cognito pool"
     name = aws_tags.SES_CONFIGURATION_SET
     print(f"SES sending is attributed through a configuration set tagged "
           f"{aws_tags.PROJECT_TAG_KEY}={aws_tags.PROJECT_TAG_VALUE}.")
@@ -794,7 +802,7 @@ def general_teardown():
     ):
         raise ValueError("Supabase returned an unexpected result while checking for public.rsvp. Teardown stopped.")
     archive_database = rows[0]["live_rsvp"]
-    tagging = aws_tags.Settings.from_env()
+    tagging = aws_tags.Settings.load(aws_tags.github_variables())
     tagging.region = tagging.region or (pool_id.split("_", 1)[0] if pool_id else "")
     ses_set = tagging.region and aws_tags.find_configuration_set(aws_tags.aws_cli, tagging.region)
 
