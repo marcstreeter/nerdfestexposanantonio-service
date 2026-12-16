@@ -18,11 +18,11 @@ description = "Sign in to AWS, Google Cloud, or Supabase as needed"
 run = "python3 scripts/configure-social-login.py --login"
 
 [tasks."general:setup"]
-description = "Configure Supabase, Cognito, and optional Google and Facebook sign-in"
+description = "Configure Supabase, Cognito, optional Google and Facebook sign-in, and AWS project tags"
 run = "python3 scripts/configure-social-login.py --general"
 
 [tasks."general:teardown"]
-description = "Archive the Supabase schema and remove volunteer sign-in resources"
+description = "Archive the Supabase schema and remove volunteer sign-in and SES configuration set resources"
 run = "python3 scripts/configure-social-login.py --teardown"
 
 [tasks."supabase:setup"]
@@ -49,6 +49,18 @@ node = "26.13.1"
 python = "3.12"
 awscli = "2.39.6"
 gcloud = "529.0.0"
+
+[tasks."aws:tags:check"]
+description = "List Nerd Fest AWS resources and fail if any lacks project=nerdfest (read-only)"
+run = "python3 scripts/aws_tags.py --check"
+
+[tasks."aws:tags:apply"]
+description = "Tag Nerd Fest AWS resources with project=nerdfest where missing, then check them"
+run = "python3 scripts/aws_tags.py --apply"
+
+[tasks."ses:setup"]
+description = "Create the tagged SES configuration set and allow the Lambda to send through it"
+run = "python3 scripts/aws_tags.py --ses"
 
 [tasks."cognito:grant"]
 description = "Choose a Cognito group and select accounts to grant access"
