@@ -48,6 +48,33 @@ def aws_cli(service, operation, *options, region=None, payload=None):
     return json.loads(result.stdout) if result.stdout.strip() else {}
 
 
+# Tagging settings are GitHub Actions variables in the service repo, so every
+# machine and every rerun of setup sees the same list.
+TAG_VARIABLES = ("AWS_LAMBDA_FUNCTION_NAME", "SES_IDENTITIES", "IAM_ROLES")
+COGNITO_ISSUER = re.compile(r"^https://cognito-idp\.([a-z0-9-]+)\.amazonaws\.com/(\1_[A-Za-z0-9]+)/?$")
+
+
+def github_variables(repo=SERVICE_REPO, run=subprocess.run):
+    """Read the repo's GitHub Actions variables as {name: value}."""
+    try:
+        result = run(["gh", "variable", "list", "--repo", repo, "--json", "name,value"],
+                     capture_output=True, text=True, check=False)
+    except OSError:
+        result = None
+    if result is None or result.returncode:
+        raise ValueError(f"Could not read GitHub Actions variables in {repo}. Run gh auth login and retry.")
+    return {item["name"]: item["value"] for item in json.loads(result.stdout or "[]")}
+
+
+def set_github_variable(name, value, repo=SERVICE_REPO, run=subprocess.run):
+    try:
+        run(["gh", "variable", "set", name, "--repo", repo, "--body", value],
+            stdout=subprocess.DEVNULL, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        raise ValueError(f"Could not set GitHub Actions variable {name} in {repo}. "
+                         "Check GitHub CLI access and rerun setup.") from None
+
+
 @dataclass
 class Settings:
     region: str
@@ -57,20 +84,30 @@ class Settings:
     iam_roles: list = field(default_factory=list)
 
     @classmethod
-    def from_env(cls, env=os.environ):
-        def value(key):
-            return env.get(key, "").strip()
+    def load(cls, variables, env=os.environ):
+        """Build settings from the service repo's GitHub Actions variables.
+
+        The region and pool come from .env when Cognito setup saved them there,
+        and otherwise from the PUBLIC_COGNITO_ISSUER variable.
+        """
+        def variable(key):
+            return (variables.get(key) or "").strip()
+
+        def local(key):
+            return (env.get(key) or "").strip()
+        issuer = COGNITO_ISSUER.match(variable("PUBLIC_COGNITO_ISSUER"))
+        issuer_region, issuer_pool = issuer.groups() if issuer else ("", "")
         return cls(
-            region=value("COGNITO_REGION") or value("AWS_REGION") or value("AWS_DEFAULT_REGION"),
-            lambda_name=value("AWS_LAMBDA_FUNCTION_NAME"),
-            pool_id=value("COGNITO_USER_POOL_ID"),
-            ses_identities=value("SES_IDENTITIES").split(),
-            iam_roles=value("IAM_ROLES").split(),
+            region=local("COGNITO_REGION") or issuer_region or local("AWS_REGION") or local("AWS_DEFAULT_REGION"),
+            lambda_name=variable("AWS_LAMBDA_FUNCTION_NAME"),
+            pool_id=local("COGNITO_USER_POOL_ID") or issuer_pool,
+            ses_identities=variable("SES_IDENTITIES").split(),
+            iam_roles=variable("IAM_ROLES").split(),
         )
 
     def missing(self):
         names = {
-            "COGNITO_REGION": self.region,
+            "PUBLIC_COGNITO_ISSUER": self.region,
             "AWS_LAMBDA_FUNCTION_NAME": self.lambda_name,
             "SES_IDENTITIES": self.ses_identities,
         }
@@ -339,7 +376,7 @@ def remove_ses_configuration_set(call, settings):
     return removed
 
 
-def main(argv=None, call=aws_cli, env=os.environ):
+def main(argv=None, call=aws_cli, env=os.environ, variables=None):
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--check", action="store_true", help="List Nerd Fest resources and fail if any lacks the tag.")
@@ -347,10 +384,11 @@ def main(argv=None, call=aws_cli, env=os.environ):
     action.add_argument("--ses", action="store_true", help="Create the tagged SES configuration set and its Lambda permission.")
     args = parser.parse_args(argv)
 
-    settings = Settings.from_env(env)
+    settings = Settings.load(github_variables() if variables is None else variables, env)
     missing = settings.missing()
     if missing:
-        raise ValueError(f"Set {', '.join(missing)} in .env. See .env.EXAMPLE.")
+        raise ValueError(f"Set GitHub Actions variable {', '.join(missing)} in {SERVICE_REPO}, "
+                         "or run mise run general:setup to be asked for it.")
 
     if args.ses:
         created = ensure_ses_configuration_set(call, settings)

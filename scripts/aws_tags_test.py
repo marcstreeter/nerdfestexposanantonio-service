@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import json
+import subprocess
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -121,14 +122,45 @@ class TagValueTests(unittest.TestCase):
             self.assertFalse(Resource("x", "x", tags=tags).tagged, tags)
         self.assertFalse(Resource("x", "x", tags={"project": "nerdfest"}, exists=False).tagged)
 
-    def test_settings_come_from_the_environment(self):
-        env = {"COGNITO_REGION": REGION, "AWS_LAMBDA_FUNCTION_NAME": "event-rsvp",
-               "COGNITO_USER_POOL_ID": "p", "SES_IDENTITIES": " a.org  b@c.org "}
-        loaded = Settings.from_env(env)
+    def test_settings_come_from_github_variables(self):
+        variables = {"PUBLIC_COGNITO_ISSUER": f"https://cognito-idp.{REGION}.amazonaws.com/{REGION}_Example",
+                     "AWS_LAMBDA_FUNCTION_NAME": "event-rsvp", "SES_IDENTITIES": " a.org  b@c.org ",
+                     "IAM_ROLES": "old-role"}
+        loaded = Settings.load(variables, env={})
+        self.assertEqual((loaded.region, loaded.pool_id), (REGION, f"{REGION}_Example"))
         self.assertEqual(loaded.ses_identities, ["a.org", "b@c.org"])
+        self.assertEqual(loaded.iam_roles, ["old-role"])
         self.assertEqual(loaded.missing(), [])
-        self.assertEqual(Settings.from_env({}).missing(),
-                         ["COGNITO_REGION", "AWS_LAMBDA_FUNCTION_NAME", "SES_IDENTITIES"])
+        self.assertEqual(Settings.load({}, env={}).missing(),
+                         ["PUBLIC_COGNITO_ISSUER", "AWS_LAMBDA_FUNCTION_NAME", "SES_IDENTITIES"])
+
+    def test_tag_lists_are_not_read_from_dotenv(self):
+        env = {"AWS_LAMBDA_FUNCTION_NAME": "stale", "SES_IDENTITIES": "stale.org", "IAM_ROLES": "stale"}
+        loaded = Settings.load({}, env=env)
+        self.assertEqual((loaded.lambda_name, loaded.ses_identities, loaded.iam_roles), ("", [], []))
+
+    def test_cognito_values_saved_by_setup_win_over_the_issuer(self):
+        # Cognito setup saves a new pool to .env before the issuer variable is updated.
+        variables = {"PUBLIC_COGNITO_ISSUER": f"https://cognito-idp.{REGION}.amazonaws.com/{REGION}_Old"}
+        loaded = Settings.load(variables, env={"COGNITO_USER_POOL_ID": f"{REGION}_New"})
+        self.assertEqual(loaded.pool_id, f"{REGION}_New")
+
+    def test_reads_and_writes_variables_with_gh(self):
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0, stdout='[{"name":"SES_IDENTITIES","value":"a.org"}]')
+        self.assertEqual(aws_tags.github_variables(run=run), {"SES_IDENTITIES": "a.org"})
+        aws_tags.set_github_variable("IAM_ROLES", "old-role", run=run)
+        self.assertEqual(calls[0][:3], ["gh", "variable", "list"])
+        self.assertEqual(calls[1], ["gh", "variable", "set", "IAM_ROLES", "--repo", aws_tags.SERVICE_REPO,
+                                    "--body", "old-role"])
+
+        def fail(command, **kwargs):
+            return subprocess.CompletedProcess(command, 1, stdout="")
+        with self.assertRaisesRegex(ValueError, "gh auth login"):
+            aws_tags.github_variables(run=fail)
 
 
 class CheckTests(unittest.TestCase):
@@ -154,14 +186,16 @@ class CheckTests(unittest.TestCase):
 
     def test_check_task_is_read_only_and_exits_nonzero_until_tagged(self):
         fake = FakeAws()
-        env = {"COGNITO_REGION": REGION, "AWS_LAMBDA_FUNCTION_NAME": "event-rsvp",
-               "COGNITO_USER_POOL_ID": f"{REGION}_Example", "SES_IDENTITIES": "example.org"}
+        options = dict(call=fake, env={}, variables={
+            "PUBLIC_COGNITO_ISSUER": f"https://cognito-idp.{REGION}.amazonaws.com/{REGION}_Example",
+            "AWS_LAMBDA_FUNCTION_NAME": "event-rsvp", "SES_IDENTITIES": "example.org",
+        })
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(aws_tags.main(["--check"], call=fake, env=env), 1)
+            self.assertEqual(aws_tags.main(["--check"], **options), 1)
         self.assertEqual(fake.writes(), [])
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(aws_tags.main(["--apply"], call=fake, env=env), 0)
-            self.assertEqual(aws_tags.main(["--check"], call=fake, env=env), 0)
+            self.assertEqual(aws_tags.main(["--apply"], **options), 0)
+            self.assertEqual(aws_tags.main(["--check"], **options), 0)
 
     def test_missing_named_resources_fail_the_check(self):
         fake = FakeAws()

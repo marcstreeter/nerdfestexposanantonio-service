@@ -22,10 +22,12 @@ The following environment is expected:
   - Repository secrets set on the following:
     - AWS_ACCESS_KEY_ID
     - AWS_SECRET_ACCESS_KEY
-    - AWS_LAMBDA_FUNCTION_NAME // ex: nerdfestexpo-sanantonio-rsvp, should match the name of the lambda created earlier
     - AWS_LAMBDA_REGION // ex: us-west-2
     - SUPABASE_KEY // ex: eySuperL0ngKeY4U.Ev2nL0Ng3rSTuFF.Ok_that1z@ll
     - SUPABASE_URL // ex: https://yxeboogwqtadffzmiozm.supabase.co
+  - Repository variables set on the following:
+    - AWS_LAMBDA_FUNCTION_NAME // ex: nerdfestexpo-sanantonio-rsvp, should match the name of the lambda created earlier (an older secret of the same name still works)
+    - SES_IDENTITIES, IAM_ROLES // see [AWS cost tags](#aws-cost-tags)
 
 ## Signup storage
 
@@ -163,21 +165,25 @@ anything new or untagged. `mise run aws:tags:apply` does the same on its own.
 existing pool. Tagging only adds `project`, so other tags such as
 `volunteer-setup-domain` are kept.
 
-The resources are found from `.env`:
+The resources are found from GitHub Actions variables in this repo, so every
+machine sees the same list. Nothing for tagging lives in `.env`.
 
-- `AWS_LAMBDA_FUNCTION_NAME` names the service Lambda, the same name as the
-  GitHub secret. From it, the task finds the execution role, the log group, and
-  every HTTP API and stage that routes to the function.
-- `COGNITO_USER_POOL_ID` names the volunteer pool.
-- `SES_IDENTITIES` lists every SES identity Nerd Fest owns in `COGNITO_REGION`,
+- `AWS_LAMBDA_FUNCTION_NAME` names the service Lambda. From it, the task finds
+  the execution role, the log group, and every HTTP API and stage that routes
+  to the function. The deploy workflow also uses this variable, and falls back
+  to the older secret of the same name.
+- `PUBLIC_COGNITO_ISSUER` gives the region and the volunteer pool. While Cognito
+  setup is running, the new pool in `.env` is used instead.
+- `SES_IDENTITIES` lists every SES identity Nerd Fest owns in that region,
   separated by spaces.
 - `IAM_ROLES` optionally lists other Nerd Fest IAM roles, such as roles left
   behind by earlier Lambda functions. They're free, but every Nerd Fest resource
-  is tagged anyway.
+  is tagged anyway. Set it with `gh variable set IAM_ROLES`.
 - The `nerdfest` SES configuration set is included once `mise run ses:setup`
   creates it.
 
-Setup asks for missing values and saves them. Run `mise run aws:tags:check`
+The tasks read the variables with the GitHub CLI, so run `gh auth login` first.
+Setup asks for a missing Lambda name or SES identities and saves them as variables. Run `mise run aws:tags:check`
 after setup. It makes no changes. It exits non-zero if any resource is
 missing, untagged, or tagged with another value.
 
