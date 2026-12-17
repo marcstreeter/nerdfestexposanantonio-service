@@ -48,7 +48,8 @@ VOLUNTEER_ADMIN_ACTIONS = {
     "admin-volunteer-resolve-deletion-request": DELETE_USERS,
 }
 
-VOLUNTEER_EMAIL_ADDRESS = "marc.alan.streeter@gmail.com"
+# The organizer address, set by the VOLUNTEER_EMAIL_ADDRESS GitHub Actions variable at deploy.
+VOLUNTEER_EMAIL_ADDRESS = os.getenv("VOLUNTEER_EMAIL_ADDRESS", "").strip()
 VOLUNTEER_SIGNUP_URL = "https://www.nerdfestexpo.com/volunteer/"
 EVENT_ID = re.compile(r"[0-9]{4}-[a-z0-9]+(?:-[a-z0-9]+)*")
 EMAIL_ADDRESS = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")

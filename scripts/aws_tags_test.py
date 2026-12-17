@@ -15,6 +15,7 @@ REGION = "us-west-2"
 FUNCTION_ARN = f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:event-rsvp"
 ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/service-role/event-rsvp-role"
 POOL_ARN = f"arn:aws:cognito-idp:{REGION}:{ACCOUNT}:userpool/{REGION}_Example"
+CUSTOM_POLICY_ARN = f"arn:aws:iam::{ACCOUNT}:policy/service-role/event-logs"
 
 
 class FakeAws:
@@ -36,6 +37,10 @@ class FakeAws:
         if configuration_set:
             self.tags[aws_tags.configuration_set_arn(REGION, ACCOUNT)] = {}
         self.role_policies = {}
+        self.attached = {"event-rsvp-role": [
+            (CUSTOM_POLICY_ARN, "event-logs"), ("arn:aws:iam::aws:policy/ReadOnlyAccess", "ReadOnlyAccess"),
+        ]}
+        self.tags[CUSTOM_POLICY_ARN] = {}
 
     @staticmethod
     def as_list(tags):
@@ -59,6 +64,12 @@ class FakeAws:
                 raise AwsError(operation, "NoSuchEntity")
             return {"Role": {"Arn": f"arn:aws:iam::{ACCOUNT}:role/{option['--role-name']}",
                              "Tags": self.as_list(self.tags[option["--role-name"]])}}
+        if key == ("iam", "list-attached-role-policies"):
+            return {"AttachedPolicies": [
+                {"PolicyName": name, "PolicyArn": arn} for arn, name in self.attached.get(option["--role-name"], [])
+            ]}
+        if key == ("iam", "get-policy"):
+            return {"Policy": {"Tags": self.as_list(self.tags[option["--policy-arn"]])}}
         if key == ("iam", "list-role-tags"):
             return {"Tags": self.as_list(self.tags[option["--role-name"]])}
         if key == ("apigatewayv2", "get-apis"):
@@ -91,8 +102,9 @@ class FakeAws:
         if key == ("iam", "put-role-policy"):
             self.role_policies[payload["PolicyName"]] = json.loads(payload["PolicyDocument"])
             return {}
-        if operation in {"tag-resource", "tag-role"}:
-            target = payload.get("Resource") or payload.get("resourceArn") or payload.get("ResourceArn") or payload["RoleName"]
+        if operation in {"tag-resource", "tag-role", "tag-policy"}:
+            target = (payload.get("Resource") or payload.get("resourceArn") or payload.get("ResourceArn")
+                      or payload.get("PolicyArn") or payload["RoleName"])
             tags = payload.get("Tags", payload.get("tags"))
             self.tags[target].update(aws_tags.tag_list(tags) if isinstance(tags, list) else tags)
             return {}
@@ -100,7 +112,7 @@ class FakeAws:
 
     def writes(self):
         return [call for call in self.calls if call[1] in {
-            "tag-resource", "tag-role", "create-configuration-set", "put-role-policy",
+            "tag-resource", "tag-role", "tag-policy", "create-configuration-set", "put-role-policy",
         }]
 
 
@@ -212,6 +224,8 @@ class ApplyTests(unittest.TestCase):
             ("Lambda function", "event-rsvp"),
             ("CloudWatch log group", "/aws/lambda/event-rsvp"),
             ("IAM role (Lambda execution)", "event-rsvp-role"),
+            # The customer-managed policy on the role; the AWS managed one isn't ours to tag.
+            ("IAM policy", "event-logs"),
             ("API Gateway API", "event (api1)"),
             ("API Gateway stage", "api1/$default"),
             ("Cognito user pool", f"event-volunteers ({REGION}_Example)"),
@@ -221,7 +235,7 @@ class ApplyTests(unittest.TestCase):
     def test_tags_everything_then_a_rerun_writes_nothing(self):
         fake = FakeAws(configuration_set=True)
         changed = aws_tags.apply_tags(fake, settings())
-        self.assertEqual(len(changed), 8)
+        self.assertEqual(len(changed), 9)
         self.assertTrue(all(r.tagged for r in aws_tags.discover(fake, settings())))
         # Existing tags survive; the API that doesn't target the Lambda is left alone.
         self.assertEqual(fake.tags[POOL_ARN], {"volunteer-setup-domain": "event", "project": "nerdfest"})

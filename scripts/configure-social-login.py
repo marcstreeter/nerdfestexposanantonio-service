@@ -16,6 +16,7 @@ from pathlib import Path
 from shlex import quote
 from urllib.parse import urlencode, urlsplit
 
+import aws_infra
 import aws_tags
 
 
@@ -332,22 +333,113 @@ def required_input(label):
     return value
 
 
+def yes(prompt):
+    return input(f"{prompt} [y/N] ").strip().lower() in {"y", "yes"}
+
+
+# GitHub Actions variables in the service repo that describe Nerd Fest's AWS resources.
+SERVICE_VARIABLES = {
+    "AWS_LAMBDA_FUNCTION_NAME": "Service Lambda function name",
+    "SES_IDENTITIES": "Nerd Fest's SES identities in the Cognito region (addresses or domains), separated by spaces",
+    "VOLUNTEER_ACCOUNT_CONFIRMATION_FROM": "Address that sends volunteer confirmation emails",
+    "VOLUNTEER_EMAIL_ADDRESS": "Organizer address that receives signup notices",
+    "IAM_ROLES": "Other Nerd Fest IAM roles to tag, separated by spaces (optional)",
+}
+
+
+def ensure_variables(*names):
+    """Return the service repo's GitHub variables, asking for and saving any of `names` that are missing."""
+    variables = aws_tags.github_variables()
+    repo = aws_tags.SERVICE_REPO
+    for name in names:
+        if (variables.get(name) or "").strip():
+            continue
+        value = " ".join(required_input(SERVICE_VARIABLES[name]).split())
+        aws_tags.set_github_variable(name, value)
+        variables[name] = value
+        print(f"Saved {name} as a GitHub Actions variable in {repo}.")
+    return variables
+
+
 def tag_settings():
     """Read the tagging settings from GitHub, asking for and saving any that are missing."""
-    settings = aws_tags.Settings.load(aws_tags.github_variables())
-    if not settings.region:
+    if not aws_tags.Settings.load(aws_tags.github_variables()).region:
         return None
+    return aws_tags.Settings.load(ensure_variables("AWS_LAMBDA_FUNCTION_NAME", "SES_IDENTITIES"))
+
+
+def edit_settings():
+    """Show the service repo's AWS variables and let each be kept, changed or cleared."""
+    variables = aws_tags.github_variables()
     repo = aws_tags.SERVICE_REPO
-    if not settings.lambda_name:
-        settings.lambda_name = required_input("Service Lambda function name")
-        aws_tags.set_github_variable("AWS_LAMBDA_FUNCTION_NAME", settings.lambda_name)
-        print(f"Saved AWS_LAMBDA_FUNCTION_NAME as a GitHub Actions variable in {repo}.")
-    if not settings.ses_identities:
-        value = required_input("Nerd Fest's SES identities in this region, separated by spaces")
-        settings.ses_identities = value.split()
-        aws_tags.set_github_variable("SES_IDENTITIES", " ".join(settings.ses_identities))
-        print(f"Saved SES_IDENTITIES as a GitHub Actions variable in {repo}.")
-    return settings
+    print(f"GitHub Actions variables in {repo}. Press Enter to keep a value, or type - to clear it.")
+    changed = 0
+    for name, label in SERVICE_VARIABLES.items():
+        current = (variables.get(name) or "").strip()
+        print(f"\n{label}\n  {name}={current or '(not set)'}")
+        value = " ".join(input("  New value: ").split())
+        if not value or value == current:
+            continue
+        if value == "-":
+            if current:
+                aws_tags.delete_github_variable(name)
+                print(f"  Cleared {name}.")
+                changed += 1
+            continue
+        aws_tags.set_github_variable(name, value)
+        print(f"  Saved {name}.")
+        changed += 1
+    print(f"\n{changed} variable(s) changed.")
+    if changed:
+        print("Run mise run aws:setup to create anything new, then mise run aws:tags:check.")
+
+
+def infra_settings():
+    if not aws_tags.Settings.load(aws_tags.github_variables()).region:
+        return None
+    variables = ensure_variables(
+        "AWS_LAMBDA_FUNCTION_NAME", "SES_IDENTITIES", "VOLUNTEER_ACCOUNT_CONFIRMATION_FROM", "VOLUNTEER_EMAIL_ADDRESS",
+    )
+    settings = aws_tags.Settings.load(variables)
+    return aws_infra.Infra(
+        region=settings.region, lambda_name=settings.lambda_name, pool_id=settings.pool_id,
+        confirmation_from=variables["VOLUNTEER_ACCOUNT_CONFIRMATION_FROM"].strip(),
+        organizer_email=variables["VOLUNTEER_EMAIL_ADDRESS"].strip(),
+        ses_identities=settings.ses_identities,
+    )
+
+
+def setup_aws_infra():
+    """Create Nerd Fest's missing AWS resources: role, log group, Lambda, HTTP API and SES identities."""
+    infra = infra_settings()
+    if infra is None or not infra.pool_id:
+        return "Waiting for the Cognito pool"
+    if not aws_ready(infra.region):
+        return None
+    call = aws_tags.aws_cli
+    plan, endpoint = aws_infra.ensure_infra(call, infra, apply=False)
+    if plan:
+        print("Missing or out of date:")
+        for action in plan:
+            print(f"  {action}")
+        if not yes("Create or update these now?"):
+            return "Skipped"
+        _, endpoint = aws_infra.ensure_infra(call, infra)
+        result = "Created"
+    else:
+        print("Every Nerd Fest AWS resource exists.")
+        result = "Up to date"
+    if endpoint:
+        site = aws_tags.github_variables(aws_tags.SITE_REPO)
+        if site.get("PUBLIC_RSVP_ENDPOINT") != endpoint:
+            print(f"The site sends RSVPs to {endpoint}")
+            if yes(f"Set PUBLIC_RSVP_ENDPOINT in {aws_tags.SITE_REPO} now?"):
+                aws_tags.set_github_variable("PUBLIC_RSVP_ENDPOINT", endpoint, repo=aws_tags.SITE_REPO)
+            else:
+                result += " (set PUBLIC_RSVP_ENDPOINT in the site repo)"
+    if plan and any(action.startswith("Create Lambda") for action in plan):
+        result += " (deploy to upload the service code)"
+    return result
 
 
 def setup_aws_tags():
@@ -366,7 +458,7 @@ def setup_aws_tags():
     return "All tagged" if ok else "Incomplete (see the list above)"
 
 
-def setup_ses_configuration_set():
+def setup_ses_configuration_set(offer_deploy=False):
     settings = tag_settings()
     if settings is None:
         return "Waiting for the Cognito pool"
@@ -374,19 +466,22 @@ def setup_ses_configuration_set():
     print(f"SES sending is attributed through a configuration set tagged "
           f"{aws_tags.PROJECT_TAG_KEY}={aws_tags.PROJECT_TAG_VALUE}.")
     print(f"This creates or keeps SES configuration set {name} and allows the Lambda role to send through it.")
-    if input("Configure it now? [y/N] ").strip().lower() not in {"y", "yes"}:
+    if not yes("Configure it now?"):
         return "Skipped"
     if not aws_ready(settings.region):
         return None
     aws_tags.ensure_ses_configuration_set(aws_tags.aws_cli, settings)
     repo = aws_tags.SERVICE_REPO
-    if input(f"Set GitHub Actions variable SES_CONFIGURATION_SET={name} in {repo} now? [y/N] ").strip().lower() in {"y", "yes"}:
-        try:
-            subprocess.run(["gh", "variable", "set", "SES_CONFIGURATION_SET", "--repo", repo, "--body", name], check=True)
-        except (OSError, subprocess.CalledProcessError):
-            raise ValueError(f"Could not set SES_CONFIGURATION_SET in {repo}. Check GitHub CLI access and rerun setup.") from None
-        return "Configured (redeploy the Lambda to send through it)"
-    return f"Configured (set SES_CONFIGURATION_SET={name} in {repo} to use it)"
+    if aws_tags.github_variables().get("SES_CONFIGURATION_SET") == name:
+        return "Configured"
+    if not yes(f"Set GitHub Actions variable SES_CONFIGURATION_SET={name} in {repo} now?"):
+        return f"Configured (set SES_CONFIGURATION_SET={name} in {repo} to use it)"
+    aws_tags.set_github_variable("SES_CONFIGURATION_SET", name)
+    if offer_deploy:
+        deployed = deploy_from_github(None, None, verify_variables=False)
+        if deployed != "Skipped":
+            return "Configured and deployed"
+    return "Configured (deploy the Lambda to send through it)"
 
 
 def ensure_managed_login_branding(region, pool_id, client_id):
@@ -772,6 +867,34 @@ def set_github_actions_variables(pool_id, client_id):
     return "Set in both repos"
 
 
+def delete_cognito_pool(pool):
+    """Delete a Cognito pool, turning off deletion protection and removing its domain first."""
+    pool_id = pool["Id"]
+    region = pool_id.split("_", 1)[0]
+    pool_args = ("--user-pool-id", pool_id)
+    if pool.get("DeletionProtection") == "ACTIVE":
+        allowed = aws(region, "update-user-pool", "--generate-cli-skeleton", "input")
+        settings = {key: value for key, value in pool.items() if key in allowed}
+        if pool.get("UserPoolTier") == "LITE":
+            # DescribeUserPool can return defaults that Lite rejects when submitted explicitly.
+            policies = dict(settings.get("Policies", {}))
+            if policies.get("SignInPolicy") == {"AllowedFirstAuthFactors": ["PASSWORD"]}:
+                policies.pop("SignInPolicy")
+                settings["Policies"] = policies
+            for key, default in (
+                ("KeyConfiguration", {"KeyType": "AWS_OWNED_KEY"}),
+                ("IssuerConfiguration", {"Type": "ORIGINAL"}),
+            ):
+                if settings.get(key) == default:
+                    settings.pop(key)
+        aws(region, "update-user-pool", payload={
+            **settings, "UserPoolId": pool_id, "DeletionProtection": "INACTIVE",
+        })
+    if pool.get("Domain"):
+        aws(region, "delete-user-pool-domain", *pool_args, "--domain", pool["Domain"])
+    aws(region, "delete-user-pool", *pool_args)
+
+
 def general_teardown():
     host = urlsplit(os.getenv("SUPABASE_URL", "").strip()).hostname or ""
     project = re.fullmatch(r"([a-z0-9]+)\.supabase\.co", host)
@@ -872,27 +995,7 @@ def general_teardown():
     if archive_database:
         subprocess.run([*database_args, "--file", "sql/archive_public.sql", "--yes"], check=True)
     if pool:
-        if pool.get("DeletionProtection") == "ACTIVE":
-            allowed = aws(region, "update-user-pool", "--generate-cli-skeleton", "input")
-            settings = {key: value for key, value in pool.items() if key in allowed}
-            if pool.get("UserPoolTier") == "LITE":
-                # DescribeUserPool can return defaults that Lite rejects when submitted explicitly.
-                policies = dict(settings.get("Policies", {}))
-                if policies.get("SignInPolicy") == {"AllowedFirstAuthFactors": ["PASSWORD"]}:
-                    policies.pop("SignInPolicy")
-                    settings["Policies"] = policies
-                for key, default in (
-                    ("KeyConfiguration", {"KeyType": "AWS_OWNED_KEY"}),
-                    ("IssuerConfiguration", {"Type": "ORIGINAL"}),
-                ):
-                    if settings.get(key) == default:
-                        settings.pop(key)
-            aws(region, "update-user-pool", payload={
-                **settings, "UserPoolId": pool_id, "DeletionProtection": "INACTIVE",
-            })
-        if pool.get("Domain"):
-            aws(region, "delete-user-pool-domain", *pool_args, "--domain", prefix)
-        aws(region, "delete-user-pool", *pool_args)
+        delete_cognito_pool(pool)
     if ses_set:
         for removed in aws_tags.remove_ses_configuration_set(aws_tags.aws_cli, tagging):
             print(f"Deleted {removed}.")
@@ -900,6 +1003,94 @@ def general_teardown():
         subprocess.run(["gh", "variable", "delete", name, "--repo", repo], check=True)
     save_setup_values({"COGNITO_USER_POOL_ID": "", "COGNITO_APP_CLIENT_ID": ""})
     print("Teardown complete. Run mise run general:setup to provision the next event.")
+
+
+# What general:nuke removes from GitHub besides AWS and Supabase. The CI's AWS keys stay.
+NUKE_VARIABLES = {
+    aws_tags.SERVICE_REPO: [*SERVICE_VARIABLES, "SES_CONFIGURATION_SET", "PUBLIC_COGNITO_ISSUER",
+                            "PUBLIC_COGNITO_CLIENT_ID"],
+    aws_tags.SITE_REPO: ["PUBLIC_COGNITO_ISSUER", "PUBLIC_COGNITO_CLIENT_ID", "PUBLIC_RSVP_ENDPOINT"],
+}
+NUKE_SECRETS = {aws_tags.SERVICE_REPO: ["SUPABASE_URL", "SUPABASE_KEY"]}
+NUKE_ENV_KEYS = ("SUPABASE_URL", "SUPABASE_KEY", "COGNITO_USER_POOL_ID", "COGNITO_APP_CLIENT_ID")
+NUKE_PHRASE = "nuke nerdfest"
+
+
+def github_names(kind, repo):
+    result = subprocess.run(["gh", kind, "list", "--repo", repo, "--json", "name"],
+                            capture_output=True, text=True, check=True)
+    return {item["name"] for item in json.loads(result.stdout or "[]")}
+
+
+def general_nuke():
+    """Delete every Nerd Fest resource: AWS resources tagged project=nerdfest, the Supabase project,
+    and the GitHub variables and secrets that point at them. Setup can rebuild it all afterwards."""
+    call = aws_tags.aws_cli
+    settings = aws_tags.Settings.load(aws_tags.github_variables())
+    if not settings.region:
+        raise ValueError("No region found. Set COGNITO_REGION in .env or PUBLIC_COGNITO_ISSUER in GitHub.")
+    if not settings.lambda_name:
+        # The Lambda leads to its role, log group and API.
+        settings.lambda_name = required_input("Service Lambda function name")
+    if not aws_ready(settings.region):
+        return
+    print("Looking for Nerd Fest resources (read-only)…", flush=True)
+    resources = aws_tags.discover(call, settings)
+    delete, skip = aws_infra.nuke_targets(resources)
+    pool = next((r for r in resources if r.kind == "Cognito user pool" and r.exists), None)
+    if pool and not pool.tagged:
+        skip.append(pool)
+        pool = None
+    elsewhere = aws_infra.tagged_elsewhere(call, {r.arn for r in resources if r.arn})
+
+    host = urlsplit(os.getenv("SUPABASE_URL", "").strip()).hostname or ""
+    project = re.fullmatch(r"([a-z0-9]+)\.supabase\.co", host)
+    ref = project.group(1) if project else ""
+    github = []
+    for kind, names_by_repo in (("variable", NUKE_VARIABLES), ("secret", NUKE_SECRETS)):
+        for repo, names in names_by_repo.items():
+            present = github_names(kind, repo)
+            github += [(kind, repo, name) for name in names if name in present]
+
+    print("\nWARNING: general:nuke deletes Nerd Fest for good. Setup can rebuild the resources, not the data.")
+    print("Nothing has been changed yet.\n")
+    if pool:
+        print(f"  Cognito user pool {pool.name}, with every volunteer account")
+    for resource in delete:
+        print(f"  {resource.kind} {resource.name}")
+    if ref:
+        print(f"  Supabase project {ref}, with every signup and profile")
+    for kind, repo, name in github:
+        print(f"  GitHub {kind} {name} in {repo}")
+    print(f"  .env values {', '.join(NUKE_ENV_KEYS)}")
+    if skip:
+        print("\nKept because they aren't tagged project=nerdfest (run mise run aws:tags:apply to include them):")
+        for resource in skip:
+            print(f"  {resource.kind} {resource.name}")
+    if elsewhere:
+        print("\nAlso tagged project=nerdfest, but nuke doesn't know how to delete these. Remove them by hand:")
+        for arn in elsewhere:
+            print(f"  {arn}")
+    print("\nThe CI's AWS keys, the Google OAuth client and the Meta app are kept.")
+    if input(f"\nType '{NUKE_PHRASE}' to delete everything listed above: ").strip() != NUKE_PHRASE:
+        print("Nuke cancelled.")
+        return
+
+    if pool:
+        delete_cognito_pool(aws(pool.arn.split(":")[3], "describe-user-pool",
+                                "--user-pool-id", pool.arn.rsplit("/", 1)[1])["UserPool"])
+        print(f"Deleted Cognito user pool {pool.name}")
+    for resource in delete:
+        print(aws_infra.delete_resource(call, resource, settings.region))
+    if ref:
+        subprocess.run([*SUPABASE_CLI, "projects", "delete", ref, "--yes"], check=True)
+        print(f"Deleted Supabase project {ref}")
+    # GitHub and .env go last: a nuke that stops early can be rerun and still find what's left.
+    for kind, repo, name in github:
+        subprocess.run(["gh", kind, "delete", name, "--repo", repo], stdout=subprocess.DEVNULL, check=True)
+        print(f"Deleted GitHub {kind} {name} in {repo}")
+    save_setup_values(dict.fromkeys(NUKE_ENV_KEYS, ""))
+    print("\nNuke complete. Run mise run general:setup to rebuild, then mise run deploy.")
 
 
 def deploy_from_github(pool_id, client_id, *, verify_variables):
@@ -948,7 +1139,7 @@ def deploy_from_github(pool_id, client_id, *, verify_variables):
 
 def general_setup():
     results = dict.fromkeys(
-        ("Supabase", "Cognito", "Google", "Facebook", "AWS tags", "SES configuration set",
+        ("Supabase", "Cognito", "Google", "Facebook", "AWS infrastructure", "SES configuration set", "AWS tags",
          "SQL migrations", "GitHub Actions variables", "Deployment"),
         "Not run",
     )
@@ -982,6 +1173,11 @@ def general_setup():
                 }[result]
             else:
                 results[provider] = "Skipped"
+
+        print()
+        print_section("AWS infrastructure")
+        results["AWS infrastructure"] = "Incomplete"
+        results["AWS infrastructure"] = setup_aws_infra() or "Skipped"
 
         print()
         print_section("SES configuration set")
@@ -1045,6 +1241,8 @@ def general_setup():
         next_steps = []
         if not {"COGNITO_USER_POOL_ID", "COGNITO_APP_CLIENT_ID"} <= cognito.keys():
             next_steps.append("Cognito setup is incomplete. Resolve the issue above and rerun mise run general:setup.")
+        if results["AWS infrastructure"] not in {"Up to date", "Created"}:
+            next_steps.append("Create the missing AWS resources: mise run aws:setup.")
         if results["AWS tags"] != "All tagged":
             next_steps.append("Tag the remaining AWS resources: mise run aws:tags:apply, then mise run aws:tags:check.")
         if results["Google"] == "Waiting for provider credentials":
@@ -1163,6 +1361,11 @@ def main(argv=None, *, in_general_setup=False):
     setup.add_argument("--general", action="store_true", help="Configure the event’s cloud services and print deployment next steps.")
     setup.add_argument("--teardown", action="store_true", help="Archive Supabase and remove volunteer sign-in resources.")
     setup.add_argument("--grant-group", action="store_true", help="Prompt for a Cognito group and account selection.")
+    setup.add_argument("--aws", action="store_true", help="Create Nerd Fest's missing AWS resources.")
+    setup.add_argument("--ses", action="store_true", help="Set up the tagged SES configuration set and offer a deploy.")
+    setup.add_argument("--settings", action="store_true", help="View and edit the AWS settings stored in GitHub.")
+    setup.add_argument("--deploy", action="store_true", help="Deploy the Lambda, then the site, from main.")
+    setup.add_argument("--nuke", action="store_true", help="Delete every Nerd Fest resource, including Supabase.")
     parser.add_argument("--provider", choices=["Google", "Facebook"])
     parser.add_argument("--facebook-api-version", metavar="vX.Y")
     parser.add_argument("--facebook-guide", action="store_true", help="Walk through the Meta dashboard.")
@@ -1172,6 +1375,21 @@ def main(argv=None, *, in_general_setup=False):
         return grant_cognito_group(pool_id)
     if args.teardown:
         return general_teardown()
+    if args.nuke:
+        return general_nuke()
+    if args.settings:
+        return edit_settings()
+    if args.aws:
+        print(f"AWS infrastructure: {setup_aws_infra() or 'Skipped'}")
+        return
+    if args.ses:
+        print(f"SES configuration set: {setup_ses_configuration_set(offer_deploy=True) or 'Skipped'}")
+        return
+    if args.deploy:
+        cognito = configured_values("Cognito")
+        pool_id, client_id = cognito.get("COGNITO_USER_POOL_ID"), cognito.get("COGNITO_APP_CLIENT_ID")
+        print(deploy_from_github(pool_id, client_id, verify_variables=bool(pool_id and client_id)))
+        return
     if args.login:
         return general_login()
     if args.facebook_guide and (args.provider != "Facebook" or not args.from_env):

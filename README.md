@@ -26,8 +26,11 @@ The following environment is expected:
     - SUPABASE_KEY // ex: eySuperL0ngKeY4U.Ev2nL0Ng3rSTuFF.Ok_that1z@ll
     - SUPABASE_URL // ex: https://yxeboogwqtadffzmiozm.supabase.co
   - Repository variables set on the following:
-    - AWS_LAMBDA_FUNCTION_NAME // ex: nerdfestexpo-sanantonio-rsvp, should match the name of the lambda created earlier
+    - AWS_LAMBDA_FUNCTION_NAME // ex: nerdfestexpo-sanantonio-rsvp; `mise run aws:setup` creates the Lambda if it doesn't exist
+    - VOLUNTEER_ACCOUNT_CONFIRMATION_FROM // the verified SES address that sends volunteer confirmations
+    - VOLUNTEER_EMAIL_ADDRESS // the organizer address that receives signup notices
     - SES_IDENTITIES, IAM_ROLES // see [AWS cost tags](#aws-cost-tags)
+  - `mise run aws:settings` shows and edits these variables. Setup asks for any that are missing.
 
 ## Signup storage
 
@@ -42,15 +45,17 @@ alert rows manually after the event.
 
 ## Volunteer signup emails
 
-Every volunteer signup emails the organizer (`VOLUNTEER_EMAIL_ADDRESS` in
-`src/main.py`) through Amazon SES. A signup whose email isn't sent answers 503
+Every volunteer signup emails the organizer (the `VOLUNTEER_EMAIL_ADDRESS`
+GitHub Actions variable, passed to the Lambda at deploy) through Amazon SES. A signup whose email isn't sent answers 503
 so the site can retry it. `VolunteerEmailsAreRequiredTests` in
 `src/main_test.py` guards this, and the deploy waits for the tests.
 
-1. Verify `marc.alan.streeter@gmail.com` in Amazon SES in the Lambda's region.
-   It is the sender for both emails and the recipient of the organizer notice.
-2. Grant the Lambda execution role `ses:SendEmail` for the verified sender
-   identity. The confirmation permission must allow volunteer recipients.
+1. Verify the organizer address in Amazon SES in the Lambda's region. It sends
+   and receives the organizer notice. `mise run aws:setup` creates every
+   identity in `SES_IDENTITIES`, and SES emails each one a verification link.
+2. `mise run aws:setup` grants the Lambda execution role `ses:SendEmail` for both
+   senders: the organizer notice only to the organizer, and the confirmation to
+   any volunteer.
 3. Apply the email history and volunteer signup SQL in [README.db.md](README.db.md)
    before deploying.
 4. Set the GitHub Actions repository variable `VOLUNTEER_ACCOUNT_CONFIRMATION_FROM`
@@ -108,11 +113,15 @@ Start with the [three-step setup guide](README.initialized.md). Run these from t
 | `mise run general:login` | Offer AWS, Google Cloud, and Supabase CLI sign-in |
 | `mise run general:setup` | Cognito with optional Supabase, Google, Facebook, and deployment |
 | `mise run general:teardown` | Archive the Supabase schema and remove volunteer sign-in resources |
+| `mise run general:nuke` | Delete every Nerd Fest resource, including the Supabase project (see [Nuke](#nuke-everything)) |
+| `mise run aws:setup` | Create the missing AWS resources: Lambda role and policies, log group, Lambda, HTTP API, SES identities |
+| `mise run aws:settings` | View and edit the AWS settings kept as GitHub Actions variables |
+| `mise run deploy` | Deploy the Lambda, then the site, from `main` and wait for both |
 | `mise run supabase:setup` | Select or create a project and save its Lambda connection settings |
 | `mise run cognito:setup` | Create the Cognito Essentials pool, managed login domain, and public app client |
 | `mise run google:setup` | Guide Google OAuth setup and enable it in Cognito |
 | `mise run facebook:setup` | Walk through Meta app setup and enable Facebook in Cognito |
-| `mise run ses:setup` | Create the tagged SES configuration set and let the Lambda send through it |
+| `mise run ses:setup` | Create the tagged SES configuration set, point the Lambda at it, and offer a deploy |
 | `mise run aws:tags:apply` | Tag Nerd Fest's AWS resources with `project=nerdfest` where missing |
 | `mise run aws:tags:check` | List Nerd Fest's AWS resources and fail if any lacks `project=nerdfest` (read-only) |
 
@@ -146,6 +155,32 @@ client IDs in `.env`. The Supabase
 project and credentials, Google and Meta apps, and deployed site and Lambda are
 retained. Redeploy the site and service after provisioning a replacement pool.
 
+### Nuke everything
+
+Teardown resets one event and keeps the project. `mise run general:nuke` removes
+the whole project so nothing keeps running or costing money:
+
+- every AWS resource that setup knows about and that carries `project=nerdfest`:
+  the Cognito pool, HTTP API, Lambda, its log group, the Lambda and leftover IAM
+  roles with their customer-managed policies, the SES configuration set, and
+  every identity in `SES_IDENTITIES`
+- the Supabase project, with all signups and profiles
+- the Nerd Fest GitHub Actions variables in both repos and the Supabase secrets
+- the Supabase and Cognito IDs in `.env`
+
+It lists everything first and deletes nothing until you type `nuke nerdfest`.
+The tag is the safety check: anything without `project=nerdfest` is listed as
+kept, never deleted, so run `mise run aws:tags:apply` first if you want it gone.
+It also lists any other resource tagged `project=nerdfest` in any region that it
+can't delete itself. The CI's AWS keys, the Google OAuth client and the Meta app
+are kept.
+
+To rebuild afterwards, run `mise run general:setup` and then `mise run deploy`.
+Setup asks again for the settings nuke removed, creates the AWS resources, and
+saves the new API address as `PUBLIC_RSVP_ENDPOINT` in the site repo. SES emails
+each address identity a verification link, and a domain identity needs the DKIM
+records setup prints.
+
 ## AWS cost tags
 
 Nerd Fest shares its AWS account with other projects. Every Nerd Fest resource
@@ -159,6 +194,11 @@ Budgets from this repo.
 
 ### What setup tags
 
+`mise run aws:setup`, which `general:setup` also runs, creates any missing
+resource with the tag already on it. Existing resources are left as they are,
+apart from the Lambda role's inline policies, which are rewritten when they
+differ from what the service needs. It shows what it will create and asks first.
+
 `mise run general:setup` runs the tagging after Cognito, and every rerun tags
 anything new or untagged. `mise run aws:tags:apply` does the same on its own.
 `mise run cognito:setup` creates new pools with the tag and adds it to an
@@ -169,8 +209,9 @@ The resources are found from GitHub Actions variables in this repo, so every
 machine sees the same list. Nothing for tagging lives in `.env`.
 
 - `AWS_LAMBDA_FUNCTION_NAME` names the service Lambda. From it, the task finds
-  the execution role, the log group, and every HTTP API and stage that routes
-  to the function. The deploy workflow also uses this variable.
+  the execution role and its customer-managed policies, the log group, and
+  every HTTP API and stage that routes to the function. The deploy workflow
+  also uses this variable.
 - `PUBLIC_COGNITO_ISSUER` gives the region and the volunteer pool. While Cognito
   setup is running, the new pool in `.env` is used instead.
 - `SES_IDENTITIES` lists every SES identity Nerd Fest owns in that region,

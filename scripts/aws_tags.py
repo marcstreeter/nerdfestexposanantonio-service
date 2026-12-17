@@ -23,6 +23,7 @@ PROJECT_TAGS = {PROJECT_TAG_KEY: PROJECT_TAG_VALUE}
 SES_CONFIGURATION_SET = "nerdfest"
 SES_POLICY_NAME = "NerdfestSesConfigurationSet"
 SERVICE_REPO = "marcstreeter/nerdfestexposanantonio-service"
+SITE_REPO = "marcstreeter/nerdfestexposanantonio"
 
 
 class AwsError(ValueError):
@@ -73,6 +74,14 @@ def set_github_variable(name, value, repo=SERVICE_REPO, run=subprocess.run):
     except (OSError, subprocess.CalledProcessError):
         raise ValueError(f"Could not set GitHub Actions variable {name} in {repo}. "
                          "Check GitHub CLI access and rerun setup.") from None
+
+
+def delete_github_variable(name, repo=SERVICE_REPO, run=subprocess.run):
+    try:
+        run(["gh", "variable", "delete", name, "--repo", repo], stdout=subprocess.DEVNULL, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        raise ValueError(f"Could not delete GitHub Actions variable {name} in {repo}. "
+                         "Check GitHub CLI access and retry.") from None
 
 
 @dataclass
@@ -176,8 +185,15 @@ def discover(call, settings):
             # Lambda creates the group on first invocation; nothing to tag yet.
 
         role_name = configuration["Role"].rsplit("/", 1)[1]
-        tags = tag_list(call("iam", "list-role-tags", "--role-name", role_name).get("Tags"))
-        resources.append(Resource("IAM role (Lambda execution)", role_name, configuration["Role"], tags))
+        try:
+            tags = tag_list(call("iam", "list-role-tags", "--role-name", role_name).get("Tags"))
+        except AwsError as error:
+            if not not_found(error):
+                raise
+            resources.append(Resource("IAM role (Lambda execution)", role_name, exists=False))
+        else:
+            resources.append(Resource("IAM role (Lambda execution)", role_name, configuration["Role"], tags))
+            resources += customer_policies(call, role_name)
 
         for api in call("apigatewayv2", "get-apis", region=region).get("Items", []):
             integrations = call("apigatewayv2", "get-integrations", "--api-id", api["ApiId"], region=region)
@@ -216,6 +232,7 @@ def discover(call, settings):
             resources.append(Resource("IAM role", role_name, exists=False))
             continue
         resources.append(Resource("IAM role", role_name, role["Arn"], tag_list(role.get("Tags"))))
+        resources += customer_policies(call, role_name)
 
     account = None
     for identity in settings.ses_identities:
@@ -235,6 +252,18 @@ def discover(call, settings):
     if configuration_set:
         resources.append(configuration_set)
     return resources
+
+
+def customer_policies(call, role_name):
+    """Customer-managed policies attached to a role. AWS managed policies belong to AWS and aren't tagged."""
+    found = []
+    attached = call("iam", "list-attached-role-policies", "--role-name", role_name).get("AttachedPolicies", [])
+    for policy in attached:
+        if ":aws:policy/" in policy["PolicyArn"]:
+            continue
+        details = call("iam", "get-policy", "--policy-arn", policy["PolicyArn"])["Policy"]
+        found.append(Resource("IAM policy", policy["PolicyName"], policy["PolicyArn"], tag_list(details.get("Tags"))))
+    return found
 
 
 def find_configuration_set(call, region):
@@ -264,6 +293,10 @@ def tag_resource(call, resource, region):
     elif resource.kind.startswith("IAM role"):
         call("iam", "tag-role", payload={
             "RoleName": resource.name, "Tags": [{"Key": PROJECT_TAG_KEY, "Value": PROJECT_TAG_VALUE}],
+        })
+    elif resource.kind == "IAM policy":
+        call("iam", "tag-policy", payload={
+            "PolicyArn": resource.arn, "Tags": [{"Key": PROJECT_TAG_KEY, "Value": PROJECT_TAG_VALUE}],
         })
     elif resource.kind.startswith("API Gateway"):
         call("apigatewayv2", "tag-resource", region=region, payload={"ResourceArn": resource.arn, "Tags": PROJECT_TAGS})
@@ -307,7 +340,7 @@ def check_report(resources):
         note = "  (Lambda target set by a stage variable; check it by hand)" if resource.unresolved else ""
         lines.append(f"{status:<10} {resource.kind:<28} {resource.name}{note}")
     if not resources:
-        lines.append("No Nerd Fest resources found. Check the settings in .env.")
+        lines.append("No Nerd Fest resources found. Check the GitHub Actions variables with mise run aws:settings.")
         failures += 1
     return failures == 0, lines
 
