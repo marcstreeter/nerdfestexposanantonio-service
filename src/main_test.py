@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,7 +9,8 @@ import httpx
 from botocore.exceptions import ClientError
 from postgrest import SyncPostgrestClient
 
-from src import main
+os.environ.setdefault("VOLUNTEER_EMAIL_ADDRESS", "organizer@example.org")
+from src import main  # noqa: E402
 
 
 class EventAlertTests(unittest.TestCase):
@@ -323,8 +325,8 @@ class VolunteerNotificationTests(unittest.TestCase):
         self.assertEqual(self.rows[self.submission_id]["volunteer_notification"], "sent")
         self.email.send_email.assert_called_once()
         email = self.email.send_email.call_args.kwargs
-        self.assertEqual(email["FromEmailAddress"], "marc.alan.streeter@gmail.com")
-        self.assertEqual(email["Destination"], {"ToAddresses": ["marc.alan.streeter@gmail.com"]})
+        self.assertEqual(email["FromEmailAddress"], "organizer@example.org")
+        self.assertEqual(email["Destination"], {"ToAddresses": ["organizer@example.org"]})
         self.assertEqual(email["Content"]["Simple"]["Subject"]["Data"], "New NFE26 Signup")
         body = email["Content"]["Simple"]["Body"]
         self.assertIn("Jo Example", body["Text"]["Data"])
@@ -509,6 +511,11 @@ class VolunteerEmailsAreRequiredTests(unittest.TestCase):
         live = [line.split("#", 1)[0] for line in workflow.splitlines()]
         self.assertTrue(any("unittest" in line for line in live), "the tests no longer run in CI")
         self.assertTrue(any("needs: test" in line for line in live), "deploy no longer waits for them")
+
+    def test_the_deploy_passes_the_organizer_address(self):
+        workflow = (Path(__file__).parent.parent / ".github/workflows/deploy.yml").read_text()
+        self.assertIn("VOLUNTEER_EMAIL_ADDRESS: ${{ vars.VOLUNTEER_EMAIL_ADDRESS }}", workflow)
+        self.assertIn("VOLUNTEER_EMAIL_ADDRESS: env.VOLUNTEER_EMAIL_ADDRESS", workflow)
 
 
 class VolunteerProfileEmailTests(unittest.TestCase):

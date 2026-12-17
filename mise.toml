@@ -59,8 +59,24 @@ description = "Tag Nerd Fest AWS resources with project=nerdfest where missing, 
 run = "python3 scripts/aws_tags.py --apply"
 
 [tasks."ses:setup"]
-description = "Create the tagged SES configuration set and allow the Lambda to send through it"
-run = "python3 scripts/aws_tags.py --ses"
+description = "Create the tagged SES configuration set, point the Lambda at it, and offer a deploy"
+run = "python3 scripts/configure-social-login.py --ses"
+
+[tasks."aws:setup"]
+description = "Create Nerd Fest's missing AWS resources (role, logs, Lambda, HTTP API, SES identities), tagged"
+run = "python3 scripts/configure-social-login.py --aws"
+
+[tasks."aws:settings"]
+description = "View and edit the AWS settings stored as GitHub Actions variables"
+run = "python3 scripts/configure-social-login.py --settings"
+
+[tasks.deploy]
+description = "Deploy the Lambda, then the site, from main and wait for both"
+run = "python3 scripts/configure-social-login.py --deploy"
+
+[tasks."general:nuke"]
+description = "Delete every Nerd Fest resource: tagged AWS resources, the Supabase project and GitHub settings"
+run = "python3 scripts/configure-social-login.py --nuke"
 
 [tasks."cognito:grant"]
 description = "Choose a Cognito group and select accounts to grant access"
